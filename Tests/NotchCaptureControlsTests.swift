@@ -23,7 +23,7 @@ extension NotchPresentationRefreshContract {
         func begin(pointerInside: Bool = false) -> Service {
             let service = Service()
             NSEvent.mouseLocation = pointer(service, inside: pointerInside)
-            service.windowHost?.missionControlDidRestore = { [weak service] in service?.missionControlDidRestore() }
+            service.windowHost?.missionControlDidRestore = { [weak service] in service?.resumePointerTracking() }
             service.expanded = false
             service.captureControls = CaptureOptions()
             service.captureControlsCollapsed = true

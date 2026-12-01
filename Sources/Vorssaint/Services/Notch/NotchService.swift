@@ -19,6 +19,8 @@ struct NotchNotice: Equatable {
     /// With the companion on, it takes the symbol's place in the notice and
     /// plays this, so the notice itself is its reaction.
     var mascot: NotchMascotReaction? = nil
+    /// A plug-in announced on another display must not follow the live window onto the pill.
+    var isChargerConnection = false
     /// A banner that replaces one still on screen keeps at least its wings,
     /// so a burst of messages does not resize the island with each one.
     var minimumWings = NotchNoticeWings.zero
@@ -1126,16 +1128,27 @@ final class NotchService: ObservableObject {
     }
 
     var presentationWindow: NSPanel? { panel }
-    /// User actions can open the island even when automatic full-screen feedback is hidden.
-    var acceptsUserInteraction: Bool {
+    private var presentationAvailable: Bool {
         running && !suspended && panel != nil
             && windowHost?.isConcealedForMissionControl != true
     }
+    /// User actions can open the island even when automatic full-screen feedback is hidden.
+    var acceptsUserInteraction: Bool {
+        presentationAvailable && !hiddenForNativeCharging
+    }
+    // Keep key listeners through a brief charging handoff, even if a
+    // preference sync runs while the island can't take a new key press.
+    var monitorsSystemFeedback: Bool {
+        presentationAvailable && !hiddenInFullscreen
+    }
     var acceptsSystemFeedback: Bool {
-        acceptsUserInteraction && !hiddenInFullscreen
+        monitorsSystemFeedback && !hiddenForNativeCharging
+    }
+    private var acceptsNotices: Bool {
+        monitorsSystemFeedback && (!hiddenUntilHover || NotchSupport.hiddenShowsActivity())
     }
     var showsSystemFeedback: Bool {
-        acceptsSystemFeedback && (!hiddenUntilHover || NotchSupport.hiddenShowsActivity())
+        acceptsNotices && !hiddenForNativeCharging
     }
 
     var protectedWindowIDs: Set<CGWindowID> {
@@ -1605,7 +1618,8 @@ final class NotchService: ObservableObject {
     }
 
     func hover(_ entered: Bool) {
-        guard running, !suspended, !hiddenAtRestInFullscreen || watchesHiddenHover else { removeHoverExitMonitors(); return }
+        guard running, !suspended, !hiddenForNativeCharging,
+              !hiddenAtRestInFullscreen || watchesHiddenHover else { removeHoverExitMonitors(); return }
         let point = NSEvent.mouseLocation
         guard hoverState.acceptsHover(at: point) else { return }
         let wasInside = inside
@@ -2270,10 +2284,10 @@ final class NotchService: ObservableObject {
         panel?.acceptsMouseMovedEvents = false
     }
 
-    private func missionControlDidRestore() {
+    private func resumePointerTracking() {
         if captureControls != nil { updateCaptureControlsClickThrough() }
         else { hover(windowHost?.containsHover(NSEvent.mouseLocation) == true) }
-        // A pointer that crossed displays during Mission Control is followed now.
+        // The pointer may have crossed displays while the island was away.
         schedulePointerFollow()
     }
 
@@ -2368,7 +2382,7 @@ final class NotchService: ObservableObject {
 
     @discardableResult
     func show(_ incoming: NotchNotice) -> Bool {
-        guard showsSystemFeedback, NotchSupport.routes(incoming.event),
+        guard acceptsNotices, NotchSupport.routes(incoming.event),
               NotchSupport.shouldReplace(notice?.event, with: incoming.event, held: noticeExpanded) else { return false }
         noticeWork?.cancel(); noticeWork = nil
         var incoming = incoming
@@ -2398,7 +2412,9 @@ final class NotchService: ObservableObject {
         } else {
             scheduleNoticeDismissal(after: incoming.event.duration)
         }
-        return true
+        // Keep the notice and its ordinary expiry, but don't claim it was
+        // shown (in particular, don't dismiss a native notification banner).
+        return !hiddenForNativeCharging
     }
 
     /// The strip keeps its outgoing button until another notice or page takes its place.
@@ -2685,6 +2701,24 @@ final class NotchService: ObservableObject {
     }
 
     func refreshPresentation(animated: Bool = true, transitionContent: NotchContentTransition = .none) {
+        panel?.withheldForNativeCharging = hiddenForNativeCharging
+        if geometry.hasPillCamera {
+            if notice?.isChargerConnection == true {
+                noticeWork?.cancel(); noticeWork = nil
+                notice = nil
+            }
+            if departingNotice?.isChargerConnection == true { endDeparture() }
+        }
+        if hiddenForNativeCharging {
+            syncWindowLayer()
+            hoverWork?.cancel(); hoverWork = nil
+            removeHiddenHoverMonitors()
+            removeHoverExitMonitors()
+            removeScreenEdgeClickMonitors()
+            schedulePointerFollow()
+            syncMirrors()
+            return
+        }
         // A notice with a new reading, or the music strip naming its song,
         // fits its new width in place.
         let fitsInPlace = noticeFitsInPlace && notice != nil && !noticeExpanded
@@ -3256,6 +3290,12 @@ final class NotchService: ObservableObject {
         let outline = UserDefaults.standard.bool(forKey: DefaultsKey.notchOutlineEnabled)
         for screen in screens {
             let id = screen.notchDisplayID
+            let charging = nativeChargingWork != nil && screen.notchHasPillCamera
+            mirrors[id]?.host.panel.withheldForNativeCharging = charging
+            if charging {
+                mirrors[id]?.model.shown = false
+                continue
+            }
             var base: NotchGeometry?
             if id != displayID || id == mirrorHeldForArrival, !hidesAtRest, !fullscreenDisplays.contains(id) {
                 var geometry = baseGeometry(for: screen)
@@ -3672,7 +3712,7 @@ final class NotchService: ObservableObject {
             windowHost = NotchWindowHost(content: AnyView(NotchView(service: self)), geometry: geometry, size: surfaceSize,
                                         background: { AnyView(NotchWindowBackground(presentation: $0)) },
                                         quickAccess: { AnyView(NotchQuickAccessView(service: self, motion: $0, backdrop: $1)) })
-            windowHost?.missionControlDidRestore = { [weak self] in self?.missionControlDidRestore() }
+            windowHost?.missionControlDidRestore = { [weak self] in self?.resumePointerTracking() }
             windowHost?.setHoverHandler { [weak self] in self?.hover($0) }
             panel?.title = FeatureStrings.notch(L10n.shared.language).title
         }
@@ -4517,12 +4557,13 @@ final class NotchService: ObservableObject {
         show(NotchNotice(event: .inputSource, title: reading.code, detail: reading.name, symbol: "keyboard"))
     }
 
-    // In pointer and all-display modes the live island can move to the pill
-    // partway through an animation that began while it was on another display.
+    private var hiddenForNativeCharging: Bool {
+        nativeChargingWork != nil && geometry.hasPillCamera
+    }
+
+    // A copy or the live island can arrive at the pill mid-animation.
     private var watchesNativeCharging: Bool {
-        geometry.hasPillCamera || followsPointer && NSScreen.screens.contains {
-            NotchLayout.hasPillCamera(safeAreaTop: $0.safeAreaInsets.top, cameraWidth: $0.notchCameraWidth)
-        }
+        geometry.hasPillCamera || NSScreen.screens.contains(where: \.notchHasPillCamera)
     }
 
     private func syncPowerMonitoring() {
@@ -4555,7 +4596,7 @@ final class NotchService: ObservableObject {
         powerSampler = nil
     }
 
-    /// Leave the system island's Space, not the current page or activity.
+    /// Withhold the pill's window, not the current page or activity.
     /// IOKit reports the connection edge, not the end of the animation; give
     /// macOS the time normally occupied by our own plug-in notice.
     private func yieldToNativeCharging(_ yield: Bool) {
@@ -4566,21 +4607,26 @@ final class NotchService: ObservableObject {
             nativeChargingWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + NotchEvent.battery.duration, execute: work)
         }
-        if geometry.hasPillCamera, yield || panel?.isVisible == true { syncWindowLayer() }
+        guard running, !suspended else { return }
+        if geometry.hasPillCamera {
+            refreshPresentation(animated: false)
+            if !yield, panel?.isVisible == true { resumePointerTracking() }
+        } else { syncMirrors() }
     }
 
     private func powerChanged() {
         guard running, !suspended, let sampler = powerSampler else { return }
         let before = power
         let next = sampler.sample()
-        power = next
         let pluggedIn = !before.externalConnected && next.externalConnected
         let unplugged = before.externalConnected && !next.externalConnected
         if pluggedIn, watchesNativeCharging { yieldToNativeCharging(true) }
-        else if unplugged, nativeChargingWork != nil { yieldToNativeCharging(false) }
+        power = next
+        if unplugged, nativeChargingWork != nil { yieldToNativeCharging(false) }
         let announcesPlugIn = pluggedIn && !geometry.hasPillCamera
         let low = (next.chargePercent ?? 100) <= 20 && (before.chargePercent ?? 0) > 20
-        let charged = next.externalConnected && before.isCharging && !next.isCharging && next.chargePercent == 100
+        let charged = before.externalConnected && next.externalConnected
+            && before.isCharging && !next.isCharging && next.chargePercent == 100
         guard announcesPlugIn || unplugged || low || charged else { return }
         let text = FeatureStrings.notch(L10n.shared.language)
         let title = low ? text.lowBattery : next.externalConnected
@@ -4590,7 +4636,7 @@ final class NotchService: ObservableObject {
         show(NotchNotice(event: .battery, title: title,
                          detail: next.chargePercent.map { "\($0)%" } ?? "",
                          symbol: next.externalConnected ? "battery.100percent.bolt" : "battery.25percent",
-                         mascot: reaction))
+                         mascot: reaction, isChargerConnection: announcesPlugIn && !low))
         if let reaction { reactMascot(reaction) }
     }
 
@@ -5386,6 +5432,10 @@ extension NotchService {
 }
 
 extension NSScreen {
+    fileprivate var notchHasPillCamera: Bool {
+        NotchLayout.hasPillCamera(safeAreaTop: safeAreaInsets.top, cameraWidth: notchCameraWidth)
+    }
+
     fileprivate var notchCameraWidth: CGFloat {
         guard let left = auxiliaryTopLeftArea, let right = auxiliaryTopRightArea else { return 0 }
         return max(0, right.minX - left.maxX)

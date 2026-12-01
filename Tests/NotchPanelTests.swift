@@ -23,8 +23,31 @@ enum NotchPanelTests {
         expect(NotchPanel.fullscreenLevel.rawValue > NSWindow.Level.normal.rawValue
                && NotchPanel.fullscreenLevel.rawValue < NSWindow.Level.mainMenu.rawValue,
                "the simulated full-screen cutout stays over app content but yields to the revealed menu bar")
+        chargingVisibility(expect: expect)
         sheetContracts(expect: expect)
         activeGlass(expect: expect)
+    }
+
+    private static func chargingVisibility(expect: (Bool, String) -> Void) {
+        _ = NSApplication.shared
+        let window = NotchPanel(contentRect: CGRect(x: -4000, y: -4000, width: 200, height: 40),
+                                styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        defer { window.close() }
+        window.acceptsKeyFocus = true
+        window.orderFrontRegardless()
+        expect(window.isVisible, "the native panel starts ordered in")
+        window.withheldForNativeCharging = true
+        expect(!window.isVisible && !window.canBecomeKey, "withholding orders the whole AppKit panel out and releases its keyboard")
+        window.orderFrontRegardless()
+        window.order(.below, relativeTo: 0)
+        window.orderFront(nil)
+        expect(!window.isVisible, "queued front, relative and ordinary orders cannot put withheld pixels back onscreen")
+        window.withheldForNativeCharging = false
+        expect(!window.isVisible, "ending the handoff does not bypass the service's current visibility policy")
+        window.orderFrontRegardless()
+        expect(window.isVisible && window.canBecomeKey, "normal presentation can order the panel back in after charging")
     }
 
     /// Liquid Glass draws a dull stand-in in a window that looks inactive. The

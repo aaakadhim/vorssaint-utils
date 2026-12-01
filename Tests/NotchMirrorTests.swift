@@ -16,16 +16,21 @@ enum NotchMirrorContract {
         let notchDisplayID: CGDirectDisplayID
         let frame: CGRect
         let notched: Bool
-        init(_ id: CGDirectDisplayID, _ frame: CGRect, notched: Bool = false) {
+        let notchHasPillCamera: Bool
+        init(_ id: CGDirectDisplayID, _ frame: CGRect, notched: Bool = false, pill: Bool = false) {
             notchDisplayID = id
             self.frame = frame
-            self.notched = notched
+            self.notched = notched || pill
+            notchHasPillCamera = pill
         }
         static func == (left: NSScreen, right: NSScreen) -> Bool { left === right }
     }
     enum NotchContentTransition { case none, replace }
     final class Panel {
         var isVisible = false
+        var withheldForNativeCharging = false {
+            didSet { if withheldForNativeCharging { isVisible = false } }
+        }
         var sharingType = NSWindow.SharingType.readOnly
         var orders = 0
         var orderedBelow = 0
@@ -82,6 +87,7 @@ enum NotchMirrorContract {
     class State {
         var showsOnAllDisplays = true, running = true, suspended = false
         var windowHost: Host? = Host()
+        var nativeChargingWork: DispatchWorkItem?
         var mirrorHeldForArrival: CGDirectDisplayID?
         var displayID: CGDirectDisplayID? = 1
         var mirrors: [CGDirectDisplayID: NotchMirror] = [:]
@@ -106,7 +112,8 @@ enum NotchMirrorContract {
         /// A built-in display with a camera housing, or an external one with a capsule.
         func baseGeometry(for screen: NSScreen) -> NotchGeometry {
             NotchGeometry(screen: screen.frame, safeAreaTop: screen.notched ? 32 : 0,
-                          cameraWidth: screen.notched ? 185 : 0, menuBarHeight: screen.notched ? 32 : 24,
+                          cameraWidth: screen.notchHasPillCamera ? 48 : screen.notched ? 185 : 0,
+                          menuBarHeight: screen.notched ? 32 : 24,
                           silhouette: .capsule)
         }
         /// Each activity's capsule a fixed width wider than the bare one, so sizes are traceable.
@@ -183,6 +190,7 @@ enum NotchMirrorContract {
         suite.expect(kept?.model.shown == false && kept?.host.hides == 1 && underneath?.model.shown == true,
                      "the copy steps aside once the island has arrived on its display")
         arrivalVisibilityContracts(suite)
+        chargingVisibilityContracts(suite)
 
         // The island follows the pointer to the external display.
         service.displayID = 2
@@ -360,6 +368,35 @@ enum NotchMirrorContract {
                      && model.update(geometry: external2, strip: external2, size: CGSize(width: 120, height: 24), activity: .music)
                      && model.activity == .music,
                      "a copy is only redrawn when what it shows changes")
+    }
+
+    private static func chargingVisibilityContracts(_ suite: TestSuite) {
+        let original = NSScreen.screens
+        defer { NSScreen.screens = original }
+        let pill = NSScreen(3, CGRect(x: -1512, y: 0, width: 1512, height: 993), pill: true)
+        NSScreen.screens.append(pill)
+        let service = Service()
+        service.displayID = 2
+        service.syncMirrors()
+        let camera = service.mirrors[3]!, other = service.mirrors[1]!
+        suite.expect(camera.host.panel.isVisible && other.host.panel.isVisible, "both displays start with visible copies")
+        service.nativeChargingWork = DispatchWorkItem {}
+        service.syncMirrors()
+        suite.expect(!camera.host.panel.isVisible && !camera.model.shown && other.host.panel.isVisible,
+                     "charging removes only the pill's copy, even when the live island is elsewhere")
+        service.compactActivity = .timer
+        service.displayID = 3
+        service.mirrorHeldForArrival = 3
+        service.syncMirrors()
+        suite.expect(!camera.host.panel.isVisible && !camera.model.shown && camera.host.presented.count == 1
+                     && other.model.activity == .timer && other.host.panel.isVisible,
+                     "neither a held arrival nor an activity change redraws the pill copy; other copies stay live")
+        service.displayID = 2
+        service.mirrorHeldForArrival = nil
+        service.nativeChargingWork = nil
+        service.syncMirrors()
+        suite.expect(camera.host.panel.isVisible && camera.model.shown && camera.model.activity == .timer,
+                     "after the native animation the copy returns with its current strip, not a saved image")
     }
 
     /// A pending arrival may retain an eligible copy, but cannot overrule the

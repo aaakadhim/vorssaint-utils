@@ -1006,6 +1006,13 @@ final class NotchPanel: NSPanel, NotchWaveHold {
     static let systemIslandLevel = NSWindow.Level(rawValue: normalLevel.rawValue + 1)
     static let fullscreenLevel = NSWindow.Level.floating
     var acceptsKeyFocus = false
+    // Ordering out once is not enough: a capture control, a relative order
+    // of a display copy, or an already queued relocation can order it back in.
+    var withheldForNativeCharging = false {
+        didSet {
+            if withheldForNativeCharging && isVisible { orderOut(nil) }
+        }
+    }
     var handleScroll: ((NSEvent) -> Bool)?
     var visibilityDidChange: (() -> Void)?
     /// Set while the panel is offscreen only to change displays. The music
@@ -1020,7 +1027,7 @@ final class NotchPanel: NSPanel, NotchWaveHold {
             NotificationCenter.default.post(name: NotchEqualizerView.holdWaveNotification, object: self)
         }
     }
-    override var canBecomeKey: Bool { acceptsKeyFocus }
+    override var canBecomeKey: Bool { acceptsKeyFocus && !withheldForNativeCharging }
     override var canBecomeMain: Bool { false }
     // Liquid Glass swaps to a flat, blurred stand-in in a window that looks
     // inactive, and a non-activating panel only looks active while it holds
@@ -1044,8 +1051,14 @@ final class NotchPanel: NSPanel, NotchWaveHold {
     }
 
     override func orderFrontRegardless() {
+        guard !withheldForNativeCharging else { return }
         super.orderFrontRegardless()
         visibilityDidChange?()
+    }
+
+    override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
+        guard place == .out || !withheldForNativeCharging else { return }
+        super.order(place, relativeTo: otherWin)
     }
 
     override func sendEvent(_ event: NSEvent) {

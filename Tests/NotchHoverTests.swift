@@ -93,6 +93,8 @@ enum NotchHoverTests {
         var hiddenInFullscreen = false
         var fullscreenCompact: Bool { hiddenInFullscreen && !expanded && !peeking }
         var showsSystemFeedback = true, routesNotices = true
+        var acceptsNotices: Bool { showsSystemFeedback }
+        var hiddenForNativeCharging = false
         /// Hidden until hover and set to show activity, as Settings has it.
         var hiddenShowsActivity = false
         var running = true, suspended = false, inside = false, hoverEmphasized = false
@@ -189,6 +191,11 @@ enum NotchHoverTests {
             suite.expect(condition, message)
         }
         let volume = NotchNotice(event: .volume, title: "Volume", detail: "50%", symbol: "speaker.wave.2.fill", level: 0.5)
+        let withheld = Service()
+        withheld.hiddenForNativeCharging = true
+        let banner = NotchNotice(event: .systemNotification, title: "Message", detail: "Hello", symbol: "bell")
+        suite.expect(!withheld.show(banner) && withheld.notice == banner,
+                     "a notice received during native charging stays current without claiming the native banner was shown by the island")
         func fixture(physical: Bool = false) -> Service {
             DispatchQueue.main = NotchScreenRefreshContract.Scheduler()
             UserDefaults.standard = UserDefaults.Preferences()
@@ -571,7 +578,7 @@ enum NotchHoverTests {
             suite.expect(visible.openings == 0 && !visible.peeking && visible.windowHost?.revealChecks == 1,
                          "Mission Control blocks a pending visible hover without a mouse-exit event")
             visible.windowHost?.isConcealedForMissionControl = false
-            visible.missionControlDidRestore()
+            visible.resumePointerTracking()
             suite.expect(visible.hoverWork != nil,
                          "restoring Mission Control restarts a hover deadline when the pointer stayed over the island")
             DispatchQueue.main.advance(0.26)
@@ -585,7 +592,7 @@ enum NotchHoverTests {
         capturePreview.captureHover = { previewHovered = $0 }
         capturePreview.windowHost?.isConcealedForMissionControl = true
         capturePreview.windowHost?.isConcealedForMissionControl = false
-        capturePreview.missionControlDidRestore()
+        capturePreview.resumePointerTracking()
         suite.expect(previewHovered == true,
                      "restoring with the pointer over a capture preview keeps its auto-dismiss paused")
 
@@ -597,7 +604,7 @@ enum NotchHoverTests {
         departed.windowHost?.isConcealedForMissionControl = true
         NSEvent.mouseLocation = CGPoint(x: departed.geometry.screen.minX, y: departed.geometry.screen.minY)
         departed.windowHost?.isConcealedForMissionControl = false
-        departed.missionControlDidRestore()
+        departed.resumePointerTracking()
         suite.expect(!departed.inside && departed.hoverWork != nil,
                      "restoration notices that the pointer left while Mission Control owned input")
         DispatchQueue.main.advance(0.19)

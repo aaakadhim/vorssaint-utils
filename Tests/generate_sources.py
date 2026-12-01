@@ -1391,7 +1391,9 @@ def main():
     write("NotchFullscreen.swift", "import CoreGraphics\nimport Foundation\nextension NotchFullscreenTests {\n"
           + declaration("Sources/Vorssaint/Services/Switcher/SpaceWindowBridge.swift", "    struct Topology {")
           + "final class Service: State {\n"
+          + declaration(notch, "    private var presentationAvailable:")
           + declaration(notch, "    var acceptsUserInteraction: Bool {")
+          + declaration(notch, "    var monitorsSystemFeedback:")
           + declaration(notch, "    var acceptsSystemFeedback: Bool {")
           + declaration(notch, "    private func updateFullscreenVisibility(").replace("private func", "func", 1)
           + declaration(notch, "    private func fullscreenEnvironmentDidChange()").replace("private func", "func", 1)
@@ -1516,7 +1518,7 @@ def main():
               "    func shelfDragMoved(",
               "    private func syncHoverExitMonitoring(", "    private func removeHoverExitMonitors(",
               "    var showsCompactActivityPicker:",
-              "    private func missionControlDidRestore()",
+              "    private func resumePointerTracking()",
               "    private var holdsNotification:", "    private func holdNotification(",
               "    private func syncNoticeWithPreferences(",
               "    private func releaseNotification(", "    private func scheduleNoticeDismissal(",
@@ -1573,8 +1575,8 @@ def main():
           + "func open(_ module: NotchModule? = nil) { openings += 1; opened = module; expanded = true; syncScreenEdgeClicks() }\n"
           + "func refreshPresentation(animated: Bool) { syncScreenEdgeClicks() }\n"
           + "".join(declaration(notch, prefix).replace("    private ", "    ", 1) for prefix in [
-              "    var stripNotice:", "    private var noticeCanPresent:", "    var acceptsUserInteraction:",
-              "    var acceptsSystemFeedback:", "    func activateNotice(",
+              "    var stripNotice:", "    private var noticeCanPresent:", "    private var presentationAvailable:", "    var acceptsUserInteraction:",
+              "    var monitorsSystemFeedback:", "    var acceptsSystemFeedback:", "    func activateNotice(",
               "    private func applyMenuSpace(",
               "    private var screenEdgeClickArea:", "    private func syncScreenEdgeClicks(",
               "    private func handleScreenEdgeEvent(", "    private func handleScreenEdgeClick(",
@@ -1652,7 +1654,7 @@ def main():
               "    func collapseCaptureControls()", "    func expandCaptureControls()",
               "    private func setCaptureSelectionInProgress(", "    func scheduleCaptureControlsCollapse(",
               "    private func updateCaptureControlsHover(", "    private func updateCaptureControlsClickThrough()",
-              "    private func removeCaptureControlsClickThrough()", "    private func missionControlDidRestore()",
+              "    private func removeCaptureControlsClickThrough()", "    private func resumePointerTracking()",
               "    func endCaptureControls()", "    var stripNotice:", "    private var noticeCanPresent:",
               "    private func dismissNotice(", "    private func endDeparture(", "    private func mutatePresentation("])
           + declaration(notch, "    func presentCaptureControls(")
@@ -1662,10 +1664,14 @@ def main():
           + declaration(notch, "    private var hiddenUntilHover:").replace("private var", "var", 1)
               .replace("NotchSupport.hiddenShowsActivity()", "hiddenShowsActivity")
           + declaration(notch, "    private var hiddenAtRestInFullscreen:").replace("private var", "var", 1)
+          + declaration(notch, "    private var presentationAvailable:")
+          + declaration(notch, "    private var hiddenForNativeCharging:")
           + declaration(notch, "    var acceptsUserInteraction:")
+          + declaration(notch, "    var monitorsSystemFeedback:")
           + declaration(notch, "    var acceptsSystemFeedback:")
-          + declaration(notch, "    var showsSystemFeedback:")
+          + declaration(notch, "    private var acceptsNotices:")
               .replace("NotchSupport.hiddenShowsActivity()", "hiddenShowsActivity")
+          + declaration(notch, "    var showsSystemFeedback:")
           + declaration(notch, "    private func canHostMascotVisit(").replace("private func", "func", 1)
           + declaration(notch, "    var usesGlassSurface:")
           + declaration(notch, "    var lingeringMusic:")

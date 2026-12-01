@@ -86,6 +86,7 @@ enum NotchPresentationRefreshContract {
         static var screens: [Self] = []
         let safeAreaInsets: NSEdgeInsets
         let notchCameraWidth: CGFloat
+        var notchHasPillCamera: Bool { NotchLayout.hasPillCamera(safeAreaTop: safeAreaInsets.top, cameraWidth: notchCameraWidth) }
     }
     final class Sampler {
         var reading = PowerReading()
@@ -93,6 +94,9 @@ enum NotchPresentationRefreshContract {
     }
     final class Panel {
         var isVisible = true
+        var withheldForNativeCharging = false {
+            didSet { if withheldForNativeCharging { orderOut(nil) } }
+        }
         var alphaValue: CGFloat = 1
         var ignoresMouseEvents = false, acceptsKeyFocus = true, acceptsMouseMovedEvents = false
         var attachedSheet: Bool?
@@ -179,7 +183,7 @@ enum NotchPresentationRefreshContract {
         let objectWillChange = ObservableObjectPublisher()
         var running = true, suspended = false
         var session = NotchSessionState()
-        var followsPointer = false, routesBattery = false, mascotEnabled = false
+        var routesBattery = false, mascotEnabled = false
         var idleContent = NotchIdleContent.none
         var power = PowerReading()
         var powerSampler: Sampler?
@@ -310,6 +314,7 @@ enum NotchPresentationRefreshContract {
             windowHost?.finishDeparture()
         }
         func removeHiddenHoverMonitors() {}
+        func removeHoverExitMonitors() {}
         func toggle() { expanded.toggle() }
         var countdownOpenings = 0
         func openCountdownEvent() { countdownOpenings += 1; expanded = true }
@@ -462,8 +467,10 @@ enum NotchPresentationRefreshContract {
                      "the pill normally draws Vorssaint above the system island")
         read(connected: true, percent: 60) // Connected but not yet charging.
         suite.expect(service.power.externalConnected && service.notice == volume && service.reactions.isEmpty
-                     && service.windowHost?.coversSystemIsland == false && service.panel?.level == NotchPanel.normalLevel,
-                     "plug-in yields the native Space without replacing the current notice or starting a companion reaction")
+                     && service.panel?.isVisible == false && !service.edgeClicksEnabled
+                     && service.monitorsSystemFeedback && !service.acceptsSystemFeedback
+                     && !service.acceptsUserInteraction && !service.showsSystemFeedback,
+                     "plug-in takes the whole live window offscreen without replacing its content or claiming feedback")
         DispatchQueue.main.advance(duration / 2)
         let sampler = service.powerSampler
         service.syncPowerMonitoring()
@@ -471,9 +478,11 @@ enum NotchPresentationRefreshContract {
         read(connected: true, percent: 61, charging: true)
         service.selected = .music
         service.refreshPresentation()
-        suite.expect(service.windowHost?.coversSystemIsland == false, "refreshing the open page cannot cover the animation")
+        suite.expect(service.panel?.isVisible == false && service.windowHost?.coversSystemIsland == false,
+                     "a page or power refresh cannot put the live window behind or above the native animation")
         DispatchQueue.main.advance(duration / 2)
-        suite.expect(service.windowHost?.coversSystemIsland == true && service.panel?.level == NotchPanel.systemIslandLevel
+        suite.expect(service.panel?.isVisible == true && service.windowHost?.coversSystemIsland == true
+                     && service.panel?.level == NotchPanel.systemIslandLevel && service.edgeClicksEnabled
                      && service.expanded && service.selected == .music && service.notice == volume,
                      "the current page returns above the system on the original deadline, still plugged in")
         read(connected: true, percent: 100)
@@ -482,14 +491,15 @@ enum NotchPresentationRefreshContract {
         read(connected: false, percent: 21)
         suite.expect(service.notice?.title == text.onBattery, "unplugging is still announced on a pill")
         read(connected: true, percent: 20)
-        suite.expect(service.notice?.title == text.lowBattery && service.reactions.last == .yawn,
-                     "a low threshold coinciding with plug-in keeps the warning, not a duplicate charger reaction")
+        suite.expect(service.notice?.title == text.lowBattery && service.reactions.last == .yawn && service.panel?.isVisible == false,
+                     "a simultaneous low warning updates offscreen without bringing the island back")
         DispatchQueue.main.advance(1)
         read(connected: false, percent: 20)
-        suite.expect(service.windowHost?.coversSystemIsland == true, "unplugging ends the charging handoff immediately")
+        suite.expect(service.panel?.isVisible == true && service.windowHost?.coversSystemIsland == true,
+                     "unplugging ends the charging handoff immediately")
         read(connected: true, percent: 20)
         DispatchQueue.main.advance(duration - 1)
-        suite.expect(service.windowHost?.coversSystemIsland == false, "an older plug-in deadline cannot end a newer handoff")
+        suite.expect(service.panel?.isVisible == false, "an older plug-in deadline cannot reveal either side of the island")
         service.session.screenSaverRunning = true
         DispatchQueue.main.advance(1)
         suite.expect(service.windowHost?.coversSystemIsland == false, "the end of charging feedback cannot cover a screen saver")
@@ -504,20 +514,27 @@ enum NotchPresentationRefreshContract {
             read(connected: false, percent: 60)
             read(connected: true, percent: 60, charging: true)
             suite.expect(service.notice?.title == text.charging && service.reactions.last == .love
-                         && service.nativeChargingWork == nil, "a conventional notch or external display keeps its plug-in notice")
+                         && service.nativeChargingWork == nil && service.panel?.isVisible == true,
+                         "a conventional notch or external display stays visible with its plug-in notice")
             service.routesBattery = false
         }
         NSScreen.screens = [NSScreen(safeAreaInsets: NSEdgeInsets(top: 40, left: 0, bottom: 0, right: 0), notchCameraWidth: 59)]
         defer { NSScreen.screens = [] }
-        service.followsPointer = true
         service.syncPowerMonitoring()
         read(connected: false, percent: 60)
         read(connected: true, percent: 60)
+        suite.expect(service.panel?.isVisible == true && service.notice?.isChargerConnection == true,
+                     "a connected pill does not hide the live island or its plug-in notice on another display")
         service.geometry = pill
         service.refreshPresentation()
-        suite.expect(service.windowHost?.coversSystemIsland == false, "moving onto the pill mid-animation keeps the native island in front")
+        suite.expect(service.panel?.isVisible == false && service.notice == nil,
+                     "moving onto the pill mid-animation stays offscreen and drops the other display's plug-in notice")
+        service.expanded = false
+        UserDefaults.standard.hides = true
         DispatchQueue.main.advance(duration)
-        suite.expect(service.windowHost?.coversSystemIsland == true, "the arriving island also returns after the handoff")
+        suite.expect(service.panel?.isVisible == false && service.panel?.withheldForNativeCharging == false,
+                     "expiry respects hide-until-hover rather than forcing an offscreen island back")
+        UserDefaults.standard.hides = false
     }
 
     static func run(_ suite: TestSuite) {

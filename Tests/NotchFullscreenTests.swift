@@ -58,6 +58,7 @@ enum NotchFullscreenTests {
     }
     class State {
         var running = true, suspended = false, hiddenInFullscreen = false
+        let hiddenForNativeCharging = false
         var hoverEmphasized = false
         var panel: Bool? = true
         var windowHost: Host? = Host()

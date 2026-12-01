@@ -28,7 +28,7 @@ enum NotchVolumeRoutingTests {
     }
     final class NotchService {
         static let shared = NotchService()
-        let acceptsSystemFeedback = true
+        let monitorsSystemFeedback = true
         let showsSystemFeedback = true
         var shownLevels: [Double] = []
         @discardableResult func showCurrentVolume() -> Bool {

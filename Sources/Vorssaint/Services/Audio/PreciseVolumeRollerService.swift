@@ -35,7 +35,7 @@ final class PreciseVolumeRollerService: ObservableObject {
     func syncWithPreferences() {
         let wanted = (AppFeature.mixer.isAvailable
             && (UserDefaults.standard.bool(forKey: DefaultsKey.preciseVolumeRollerEnabled)
-                || (NotchSupport.routes(.volume) && NotchService.shared.acceptsSystemFeedback)))
+                || (NotchSupport.routes(.volume) && NotchService.shared.monitorsSystemFeedback)))
             || BrightnessService.shared.wantsMonitorVolumeKeys
         if SessionActivitySupport.tapShouldRun(featureWanted: wanted,
                                                accessibilityGranted: AXIsProcessTrusted(),
@@ -226,7 +226,7 @@ final class PreciseVolumeRollerService: ObservableObject {
         let mixer = AppVolumeMixer.shared
         let action = notchKeyGate.handle(
             keyCode: code, state: state, isRepeat: nsEvent.data1 & 1 != 0,
-            enabled: NotchSupport.routes(.volume) && NotchService.shared.acceptsSystemFeedback,
+            enabled: NotchSupport.routes(.volume) && NotchService.shared.monitorsSystemFeedback,
             acceptsNewPress: NotchService.shared.showsSystemFeedback,
             hasVolume: mixer.systemOutputVolume != nil && !mixer.outputIsMonitorSpeakers,
             hasMute: mixer.systemOutputMuted != nil && !mixer.outputIsMonitorSpeakers,
