@@ -127,6 +127,7 @@ enum NotchHoverTests {
         var capsuleMusicRefreshes = 0
         func refreshCapsuleMusic() { capsuleMusicRefreshes += 1 }
         var compactActivity: NotchCompactActivity?
+        var showsIdleContent = true
         var compactActivities: [NotchCompactActivity] = []
         var activityPickerMenuOpen = false
         var hoverState = NotchHoverState()
@@ -152,7 +153,7 @@ enum NotchHoverTests {
             }
             if expanded { return geometry.expanded }
             if peeking { return geometry.peek }
-            let resting = compactActivity == nil ? geometry.collapsed : compactActivityGeometry.compactActivitySize
+            let resting = compactActivity == nil ? geometry.restingSize(showsContent: showsIdleContent) : compactActivityGeometry.compactActivitySize
             return hoverEmphasized ? NotchHoverEmphasis.size(from: resting, geometry: geometry) : resting
         }
         var openings = 0, closures = 0, feedbacks = 0
@@ -208,6 +209,40 @@ enum NotchHoverTests {
         func leave(_ service: Service) {
             NSEvent.mouseLocation = CGPoint(x: service.geometry.screen.minX, y: service.geometry.screen.minY)
             service.hover(false)
+        }
+        for music in [false, true] {
+            let service = fixture()
+            service.geometry = NotchGeometry(screen: service.geometry.screen, safeAreaTop: 40,
+                                             cameraWidth: 59, compactSideRoom: 80)
+            UserDefaults.standard.enabled = !music
+            UserDefaults.standard.expands = false
+            service.showsIdleContent = false
+            service.compactActivity = music ? .music : nil
+            service.updateBounds()
+            let resting = service.surfaceSize
+            let point = CGPoint(x: service.geometry.screen.midX, y: service.geometry.screen.maxY - 5)
+            NSEvent.mouseLocation = point
+            service.hover(true)
+            let emphasized = service.surfaceSize
+            service.open(takeFocus: true)
+            // Tap the status item without mouseExited. The reported mouse
+            // can jump to the icon or stay over the camera.
+            if music { NSEvent.mouseLocation.x = service.geometry.screen.maxX - 20 }
+            service.collapseForMenuPanel()
+            suite.expect(service.surfaceSize == resting && !service.expanded,
+                         "the menu-panel tap restores the current content's resting size without an exit")
+            service.hover(true) // Tracking area reinstalled by the resize.
+            DispatchQueue.main.advance(2)
+            suite.expect(emphasized != resting && service.surfaceSize == resting && !service.expanded
+                         && !service.peeking && !service.inside && !service.hoverEmphasized,
+                         "the menu-panel tap restores the current strip, even after a stationary tracking-area entry")
+            NSEvent.mouseLocation = CGPoint(x: point.x + 1, y: point.y)
+            if music { service.hover(true) } else { NSEvent.global.values.first?(NSEvent()) }
+            suite.expect(service.inside && service.surfaceSize == emphasized,
+                         "the next genuine mouse movement can emphasize the strip normally")
+            DispatchQueue.main.advance(UserDefaults.standard.delay)
+            suite.expect(service.peeking == !music, "a fresh hover still respects the user's opening preference")
+            leave(service)
         }
         for physical in [false, true] {
             for reduced in [false, true] {

@@ -416,6 +416,11 @@ enum NotchLayout {
     /// by 32 points, and a pill's housing about one and a half, 59 by 40.
     static let pillCameraMaximumAspect: CGFloat = 3
 
+    static func hasPillCamera(safeAreaTop: CGFloat, cameraWidth: CGFloat) -> Bool {
+        safeAreaTop.isFinite && safeAreaTop > 0 && cameraWidth.isFinite && cameraWidth > 0
+            && cameraWidth < safeAreaTop * pillCameraMaximumAspect
+    }
+
     /// The system's island at rest, which the closed capsule takes exactly:
     /// the system still draws the camera's housing over every window at
     /// that size, so a capsule of the same size and place leaves no second
@@ -776,11 +781,20 @@ enum BatteryWarning: Equatable {
 /// Resizing can send hover exits and entries without any pointer movement.
 struct NotchHoverState {
     private(set) var suppressed = false
+    var menuPanelDismissalPoint: CGPoint?
 
     mutating func close(pointerInside: Bool) { suppressed = pointerInside }
-    mutating func open() { suppressed = false }
+    mutating func open() { suppressed = false; menuPanelDismissalPoint = nil }
     mutating func update(pointerInside: Bool) {
         if !pointerInside { suppressed = false }
+    }
+
+    mutating func acceptsHover(at point: CGPoint) -> Bool {
+        guard let menuPanelDismissalPoint else { return true }
+        guard point != menuPanelDismissalPoint else { return false }
+        self.menuPanelDismissalPoint = nil
+        suppressed = false
+        return true
     }
 }
 
@@ -2361,7 +2375,7 @@ struct NotchGeometry: Equatable {
         self.customHeight = NotchSize.clamped(customHeight, to: NotchSize.heightRange, fallback: NotchSize.defaultHeight)
         let barHeight = menuBarHeight.isFinite ? min(64, max(16, menuBarHeight)) : 24
         isNotched = safeAreaTop.isFinite && safeAreaTop > 0 && cameraWidth.isFinite && cameraWidth > 0
-        hasPillCamera = isNotched && cameraWidth < safeAreaTop * NotchLayout.pillCameraMaximumAspect
+        hasPillCamera = NotchLayout.hasPillCamera(safeAreaTop: safeAreaTop, cameraWidth: cameraWidth)
         // Only a physical camera has an outline to match; a simulated one follows the bar.
         let fit = isNotched ? cameraFit : .zero
         // Around a pill camera the capsule takes the system's island at rest,

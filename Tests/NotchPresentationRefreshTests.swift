@@ -78,12 +78,18 @@ enum NotchPresentationRefreshContract {
         let buttons: [Int] = []
         static func current() -> Self { Self() }
     }
-    enum FeatureStrings {
-        static func notch(_ language: Int) -> (collapse: String, open: String) { ("Close", "Open") }
-    }
     enum L10n {
         static let shared = SelfValue()
-        struct SelfValue { let language = 0 }
+        struct SelfValue { let language = AppLanguage.enUS, s = Strings.enUS }
+    }
+    struct NSScreen {
+        static var screens: [Self] = []
+        let safeAreaInsets: NSEdgeInsets
+        let notchCameraWidth: CGFloat
+    }
+    final class Sampler {
+        var reading = PowerReading()
+        func sample() -> PowerReading { reading }
     }
     final class Panel {
         var isVisible = true
@@ -172,10 +178,20 @@ enum NotchPresentationRefreshContract {
         var fullscreenCompact: Bool { hiddenInFullscreen && !expanded && !peeking }
         let objectWillChange = ObservableObjectPublisher()
         var running = true, suspended = false
-        /// Around a pill camera, as the service decides it from its geometry.
-        var coversSystemIsland = false
+        var session = NotchSessionState()
+        var followsPointer = false, routesBattery = false, mascotEnabled = false
+        var idleContent = NotchIdleContent.none
+        var power = PowerReading()
+        var powerSampler: Sampler?
+        var powerSource: Sampler? { powerSampler }
+        var nativeChargingWork: DispatchWorkItem?
+        var reactions: [NotchMascotReaction] = []
+        func startPower() { powerSampler = Sampler() }
+        func stopPower() { powerSampler = nil }
+        func show(_ incoming: NotchNotice) { notice = incoming }
+        func reactMascot(_ reaction: NotchMascotReaction) { reactions.append(reaction) }
         var mode = NotchTimerMode.timer
-        var session = NotchTimerSession()
+        var timerSession = NotchTimerSession()
         var selected = NotchModule.timer
         var captureID: UUID?
         var captureActions: Bool?
@@ -258,8 +274,8 @@ enum NotchPresentationRefreshContract {
             if !expanded, compactActivityIsVisible { return compactActivityGeometry.compactActivitySize }
             if !expanded { return geometry.collapsed }
             return expandedGeometry.expandedSize(module: selected, capturePreviewHeight: captureContent == nil ? nil : captureContentHeight,
-                                         timerHasSession: session.hasSession,
-                                         timerMode: session.hasSession ? session.mode : mode)
+                                         timerHasSession: timerSession.hasSession,
+                                         timerMode: timerSession.hasSession ? timerSession.mode : mode)
         }
         var surfaceShift: CGFloat = 0
         var musicStripFitsInPlace = false
@@ -422,6 +438,86 @@ enum NotchPresentationRefreshContract {
         leaving.rememberPresentedMusic(playback: NotchPlayback(track: 3), artwork: nil, tint: nil)
         suite.expect(leaving.presentedMusic?.track == 7 && leaving.presentedMusic?.namesSong == true,
                      "a held song standing in for a reading without a name leaves as the strip showed it, named")
+    }
+
+    private static func nativeChargingChecks(_ suite: TestSuite) {
+        let service = Service()
+        let notch = service.geometry
+        let pill = NotchGeometry(screen: notch.screen, safeAreaTop: 40, cameraWidth: 59)
+        let external = NotchGeometry(screen: notch.screen, safeAreaTop: 0, cameraWidth: 0)
+        let text = FeatureStrings.notch(.enUS)
+        let duration = NotchEvent.battery.duration
+        func read(connected: Bool, percent: Int, charging: Bool = false) {
+            service.powerSampler?.reading = PowerReading(chargePercent: percent, isCharging: charging,
+                                                         externalConnected: connected)
+            service.powerChanged()
+        }
+
+        service.geometry = pill
+        service.syncPowerMonitoring()
+        suite.expect(service.powerSampler != nil, "the native island watches for plug-in with every battery feature off")
+        service.notice = volume
+        service.refreshPresentation(animated: false)
+        suite.expect(service.windowHost?.coversSystemIsland == true && service.panel?.level == NotchPanel.systemIslandLevel,
+                     "the pill normally draws Vorssaint above the system island")
+        read(connected: true, percent: 60) // Connected but not yet charging.
+        suite.expect(service.power.externalConnected && service.notice == volume && service.reactions.isEmpty
+                     && service.windowHost?.coversSystemIsland == false && service.panel?.level == NotchPanel.normalLevel,
+                     "plug-in yields the native Space without replacing the current notice or starting a companion reaction")
+        DispatchQueue.main.advance(duration / 2)
+        let sampler = service.powerSampler
+        service.syncPowerMonitoring()
+        suite.expect(service.powerSampler === sampler, "a preference sync retains the power-edge baseline")
+        read(connected: true, percent: 61, charging: true)
+        service.selected = .music
+        service.refreshPresentation()
+        suite.expect(service.windowHost?.coversSystemIsland == false, "refreshing the open page cannot cover the animation")
+        DispatchQueue.main.advance(duration / 2)
+        suite.expect(service.windowHost?.coversSystemIsland == true && service.panel?.level == NotchPanel.systemIslandLevel
+                     && service.expanded && service.selected == .music && service.notice == volume,
+                     "the current page returns above the system on the original deadline, still plugged in")
+        read(connected: true, percent: 100)
+        suite.expect(service.notice?.title == text.charged && service.reactions.last == .celebrate,
+                     "finishing a charge is still a battery notice on a pill")
+        read(connected: false, percent: 21)
+        suite.expect(service.notice?.title == text.onBattery, "unplugging is still announced on a pill")
+        read(connected: true, percent: 20)
+        suite.expect(service.notice?.title == text.lowBattery && service.reactions.last == .yawn,
+                     "a low threshold coinciding with plug-in keeps the warning, not a duplicate charger reaction")
+        DispatchQueue.main.advance(1)
+        read(connected: false, percent: 20)
+        suite.expect(service.windowHost?.coversSystemIsland == true, "unplugging ends the charging handoff immediately")
+        read(connected: true, percent: 20)
+        DispatchQueue.main.advance(duration - 1)
+        suite.expect(service.windowHost?.coversSystemIsland == false, "an older plug-in deadline cannot end a newer handoff")
+        service.session.screenSaverRunning = true
+        DispatchQueue.main.advance(1)
+        suite.expect(service.windowHost?.coversSystemIsland == false, "the end of charging feedback cannot cover a screen saver")
+        service.session.screenSaverRunning = false
+
+        for geometry in [notch, external] {
+            service.geometry = geometry
+            service.syncPowerMonitoring()
+            suite.expect(service.powerSampler == nil, "other displays do not require a power listener on their own")
+            service.routesBattery = true
+            service.syncPowerMonitoring()
+            read(connected: false, percent: 60)
+            read(connected: true, percent: 60, charging: true)
+            suite.expect(service.notice?.title == text.charging && service.reactions.last == .love
+                         && service.nativeChargingWork == nil, "a conventional notch or external display keeps its plug-in notice")
+            service.routesBattery = false
+        }
+        NSScreen.screens = [NSScreen(safeAreaInsets: NSEdgeInsets(top: 40, left: 0, bottom: 0, right: 0), notchCameraWidth: 59)]
+        defer { NSScreen.screens = [] }
+        service.followsPointer = true
+        service.syncPowerMonitoring()
+        read(connected: false, percent: 60)
+        read(connected: true, percent: 60)
+        service.geometry = pill
+        service.refreshPresentation()
+        suite.expect(service.windowHost?.coversSystemIsland == false, "moving onto the pill mid-animation keeps the native island in front")
+        DispatchQueue.main.advance(duration)
+        suite.expect(service.windowHost?.coversSystemIsland == true, "the arriving island also returns after the handoff")
     }
 
     static func run(_ suite: TestSuite) {
@@ -597,15 +693,7 @@ enum NotchPresentationRefreshContract {
         fullscreenSimulated.refreshPresentation(animated: false)
         suite.expect(fullscreenSimulated.panel?.level == NotchPanel.normalLevel,
                      "the explicit cover-menus preference keeps the usual panel level")
-        let pill = Service()
-        pill.coversSystemIsland = true
-        pill.refreshPresentation(animated: false)
-        suite.expect(pill.panel?.level == NotchPanel.systemIslandLevel && pill.windowHost?.coversSystemIsland == true,
-                     "around a pill camera the island joins the system island's Space and rises over it")
-        pill.coversSystemIsland = false
-        pill.refreshPresentation(animated: false)
-        suite.expect(pill.panel?.level == NotchPanel.normalLevel && pill.windowHost?.coversSystemIsland == false,
-                     "with no system island to cover, the island keeps the usual level and Space, as on any other Mac")
+        nativeChargingChecks(suite)
         let missionControl = Service()
         missionControl.windowHost?.concealedForMissionControl = true
         suite.expect(!missionControl.acceptsSystemFeedback && !missionControl.acceptsUserInteraction
@@ -685,7 +773,7 @@ enum NotchPresentationRefreshContract {
         for _ in 0..<1000 { service.refreshPresentation() }
         suite.expect(invalidations == resizes, "unchanged presentations do not repeatedly invalidate SwiftUI layout")
 
-        service.session.start(mode: .timer, minutes: 15, now: 0)
+        service.timerSession.start(mode: .timer, minutes: 15, now: 0)
         service.refreshPresentation()
         let activeSize = contentSize
         let beforeModeChange = invalidations
@@ -693,7 +781,7 @@ enum NotchPresentationRefreshContract {
         service.refreshPresentation()
         suite.expect(contentSize == activeSize && invalidations == beforeModeChange,
                "changing the saved setup mode preserves an active timer's layout")
-        service.session.cancel()
+        service.timerSession.cancel()
         service.refreshPresentation()
         suite.expect(contentSize == service.surfaceSize && contentSize.height > activeSize.height && mismatches == 0,
                "canceling returns to the newly selected setup with synchronized content and window sizes")

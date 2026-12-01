@@ -1512,6 +1512,7 @@ def main():
           + "".join(declaration(notch, prefix).replace("    private ", "    ", 1) for prefix in [
               "    private var hiddenUntilHover:", "    private var hiddenAtRestInFullscreen:",
               "    private var hoverOpeningEnabled:", "    private var watchesHiddenHover:", "    func hover(",
+              "    private func collapseForMenuPanel(",
               "    func shelfDragMoved(",
               "    private func syncHoverExitMonitoring(", "    private func removeHoverExitMonitors(",
               "    var showsCompactActivityPicker:",
@@ -1640,7 +1641,9 @@ def main():
           + declaration(notch, "    func updateCommandBarHeight(")
           + "}\n}\n")
     write("NotchPresentationRefresh.swift", "import AppKit\nimport Foundation\nimport Combine\nimport SwiftUI\n"
-          + "extension NotchPresentationRefreshContract {\nfinal class Service: State {\n"
+          + "extension NotchPresentationRefreshContract {\n"
+          + declaration("Sources/Vorssaint/Services/Metrics/PowerSampler.swift", "struct PowerReading {")
+          + "final class Service: State {\n"
           + "func resignPanelKey() { panel?.resignKey() }\n"
           + "func hover(_ entered: Bool) {\nlet wasInside = inside\n"
           + "inside = windowHost?.containsHover(NSEvent.mouseLocation) == true\n"
@@ -1671,8 +1674,15 @@ def main():
           + declaration(notch, "    private func compactMusicTransition(").replace("private func", "func", 1)
           + declaration(notch, "    private func rememberPresentedMusic(").replace("private func", "func", 1)
           + declaration(notch, "    private func switchCompactSelection(").replace("private func", "func", 1)
-          + declaration(notch, "    func refreshPresentation(")
+          + declaration(notch, "    private var watchesNativeCharging:")
+          + declaration(notch, "    private func syncPowerMonitoring(").replace("private func", "func", 1)
+              .replace("NotchSupport.routes(.battery)", "routesBattery")
+              .replace("NotchMascotSupport.isEnabled()", "mascotEnabled")
+          + declaration(notch, "    private func powerChanged(").replace("private func", "func", 1)
+          + declaration(notch, "    private func yieldToNativeCharging(")
+          + declaration(notch, "    private func syncWindowLayer(")
               .replace("NotchSupport.coversMenus()", "UserDefaults.standard.coversMenus")
+          + declaration(notch, "    func refreshPresentation(")
           + declaration(notch, "    private func applyMenuSpace(").replace("private func", "func", 1)
           + declaration(notch, "    func presentCapture(")
               .replace("content: AnyView, actions: AnyView? = nil", "content: Bool, actions: Bool? = nil")
