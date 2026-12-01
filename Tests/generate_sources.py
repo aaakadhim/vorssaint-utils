@@ -828,6 +828,10 @@ def main():
                         "    static func selectionEntries(")
           + "}\n}\n")
     write("CommandBarBrightness.swift", "import AppKit\n"
+          + "extension CommandBarFeatureTests.VolumeHost {\n"
+          + declaration("Sources/Vorssaint/Services/CommandBar/CommandBarCatalog.swift",
+                        "    private static func applyVolume(").replace("private static", "static", 1)
+          + "}\n"
           + "extension CommandBarFeatureTests.BrightnessHost {\n"
           + declaration("Sources/Vorssaint/Services/CommandBar/CommandBarCatalog.swift",
                         "    private static func applyBrightness(").replace("private static", "static", 1)
@@ -1197,8 +1201,9 @@ def main():
           + "extension NotchVolumeRoutingTests {\nfinal class Service: State {\n"
           + "".join(declaration("Sources/Vorssaint/Services/Audio/PreciseVolumeRollerService.swift", prefix)
                     .replace("private func", "func", 1) for prefix in [
+                        "    private func consumesVolumeKey(", "    private static func volumePress(",
                         "    private func routeNotchVolume(", "    private func routeMonitorVolume(",
-                        "    private static func applyMonitorVolumeKey("])
+                        "    private static func applyMonitorVolumeKey(", "    private static func showMonitorFeedback("])
           + "}\n}\n")
     mixer_section = "Sources/Vorssaint/UI/MenuPanel/MixerSection.swift"
     write("MixerPercentKey.swift", "import Foundation\nextension MixerPercentKeyTests {\nfinal class Coordinator: Fixture {\n"
@@ -1394,6 +1399,7 @@ def main():
           + declaration(notch, "    private var presentationAvailable:")
           + declaration(notch, "    var acceptsUserInteraction: Bool {")
           + declaration(notch, "    var monitorsSystemFeedback:")
+          + declaration(notch, "    var needsIslandVolumeKeyTap:")
           + declaration(notch, "    var acceptsSystemFeedback: Bool {")
           + declaration(notch, "    private func updateFullscreenVisibility(").replace("private func", "func", 1)
           + declaration(notch, "    private func fullscreenEnvironmentDidChange()").replace("private func", "func", 1)
@@ -1668,7 +1674,7 @@ def main():
               .replace("NotchSupport.hiddenShowsActivity()", "hiddenShowsActivity")
           + declaration(notch, "    private var hiddenAtRestInFullscreen:").replace("private var", "var", 1)
           + declaration(notch, "    private var presentationAvailable:")
-          + declaration(notch, "    private var hiddenForNativeCharging:")
+          + declaration(notch, "    private var hiddenForNativeHUD:")
           + declaration(notch, "    var acceptsUserInteraction:")
           + declaration(notch, "    var monitorsSystemFeedback:")
           + declaration(notch, "    var acceptsSystemFeedback:")
@@ -1683,12 +1689,15 @@ def main():
           + declaration(notch, "    private func compactMusicTransition(").replace("private func", "func", 1)
           + declaration(notch, "    private func rememberPresentedMusic(").replace("private func", "func", 1)
           + declaration(notch, "    private func switchCompactSelection(").replace("private func", "func", 1)
-          + declaration(notch, "    private var watchesNativeCharging:")
+          + declaration(notch, "    private var hasPillDisplay:")
+          + declaration(notch, "    var prefersNativeVolumeKeys:")
+          + declaration(notch, "    func nativeVolumeKeyPassed()")
+          + declaration(notch, "    var needsIslandVolumeKeyTap:")
           + declaration(notch, "    private func syncPowerMonitoring(").replace("private func", "func", 1)
               .replace("NotchSupport.routes(.battery)", "routesBattery")
               .replace("NotchMascotSupport.isEnabled()", "mascotEnabled")
           + declaration(notch, "    private func powerChanged(").replace("private func", "func", 1)
-          + declaration(notch, "    private func yieldToNativeCharging(")
+          + declaration(notch, "    private func yieldToNativeHUD(").replace("private func", "func", 1)
           + declaration(notch, "    private func syncWindowLayer(")
               .replace("NotchSupport.coversMenus()", "UserDefaults.standard.coversMenus")
           + declaration(notch, "    func refreshPresentation(")

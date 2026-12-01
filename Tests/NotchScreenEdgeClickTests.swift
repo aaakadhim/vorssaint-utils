@@ -58,7 +58,7 @@ enum NotchScreenEdgeClickTests {
     }
     class State {
         var running = true, suspended = false, expanded = false, peeking = false
-        let hiddenForNativeCharging = false
+        let hiddenForNativeHUD = false
         var captureControls: Bool?, notice: NotchNotice?, departingNotice: NotchNotice?
         var noticeExpanded = false
         var hiddenInFullscreen = false, routesNotices = true

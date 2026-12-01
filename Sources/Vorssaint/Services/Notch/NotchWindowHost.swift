@@ -1016,9 +1016,9 @@ final class NotchPanel: NSPanel, NotchWaveHold {
     var acceptsKeyFocus = false
     // Ordering out once is not enough: a capture control, a relative order
     // of a display copy, or an already queued relocation can order it back in.
-    var withheldForNativeCharging = false {
+    var withheldForNativeHUD = false {
         didSet {
-            if withheldForNativeCharging && isVisible { orderOut(nil) }
+            if withheldForNativeHUD && isVisible { orderOut(nil) }
         }
     }
     var handleScroll: ((NSEvent) -> Bool)?
@@ -1035,7 +1035,7 @@ final class NotchPanel: NSPanel, NotchWaveHold {
             NotificationCenter.default.post(name: NotchEqualizerView.holdWaveNotification, object: self)
         }
     }
-    override var canBecomeKey: Bool { acceptsKeyFocus && !withheldForNativeCharging }
+    override var canBecomeKey: Bool { acceptsKeyFocus && !withheldForNativeHUD }
     override var canBecomeMain: Bool { false }
     // Liquid Glass swaps to a flat, blurred stand-in in a window that looks
     // inactive, and a non-activating panel only looks active while it holds
@@ -1059,13 +1059,13 @@ final class NotchPanel: NSPanel, NotchWaveHold {
     }
 
     override func orderFrontRegardless() {
-        guard !withheldForNativeCharging else { return }
+        guard !withheldForNativeHUD else { return }
         super.orderFrontRegardless()
         visibilityDidChange?()
     }
 
     override func order(_ place: NSWindow.OrderingMode, relativeTo otherWin: Int) {
-        guard place == .out || !withheldForNativeCharging else { return }
+        guard place == .out || !withheldForNativeHUD else { return }
         super.order(place, relativeTo: otherWin)
     }
 

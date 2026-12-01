@@ -34,6 +34,9 @@ enum NotchVolumeKeyTests {
         suite.expect(press(7, volume: false) == .toggleMute, "mute works independently of software volume")
         suite.expect(press(7, repeated: true) == .consume, "holding mute cannot oscillate between muted and unmuted")
         suite.expect(press(7, state: 0x0b) == .consume, "mute releases without toggling twice")
+        _ = press()
+        suite.expect(press(visible: false) == .passThrough && press(state: 0x0b) == .passThrough,
+                     "a fresh native press after a lost release cannot inherit the island's old ownership")
         suite.expect(press(state: 0) == .passThrough, "unknown system-key states pass through")
         suite.expect(NotchVolumeKeyGate.playsFeedback(setting: true, option: false, shift: false)
                      && !NotchVolumeKeyGate.playsFeedback(setting: false, option: false, shift: false),

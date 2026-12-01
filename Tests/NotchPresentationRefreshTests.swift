@@ -94,8 +94,8 @@ enum NotchPresentationRefreshContract {
     }
     final class Panel {
         var isVisible = true
-        var withheldForNativeCharging = false {
-            didSet { if withheldForNativeCharging { orderOut(nil) } }
+        var withheldForNativeHUD = false {
+            didSet { if withheldForNativeHUD { orderOut(nil) } }
         }
         var alphaValue: CGFloat = 1
         var ignoresMouseEvents = false, acceptsKeyFocus = true, acceptsMouseMovedEvents = false
@@ -188,7 +188,8 @@ enum NotchPresentationRefreshContract {
         var power = PowerReading()
         var powerSampler: Sampler?
         var powerSource: Sampler? { powerSampler }
-        var nativeChargingWork: DispatchWorkItem?
+        var nativeHUDWork: [NotchNativeHUD: DispatchWorkItem] = [:]
+        var followsPointer = false, showsOnAllDisplays = false
         var reactions: [NotchMascotReaction] = []
         func startPower() { powerSampler = Sampler() }
         func stopPower() { powerSampler = nil }
@@ -452,6 +453,7 @@ enum NotchPresentationRefreshContract {
         let external = NotchGeometry(screen: notch.screen, safeAreaTop: 0, cameraWidth: 0)
         let text = FeatureStrings.notch(.enUS)
         let duration: TimeInterval = 5
+        let existing = NotchNotice(event: .microphone, title: "Microphone muted", detail: "", symbol: "mic.slash")
         func read(connected: Bool, percent: Int, charging: Bool = false) {
             service.powerSampler?.reading = PowerReading(chargePercent: percent, isCharging: charging,
                                                          externalConnected: connected)
@@ -461,12 +463,12 @@ enum NotchPresentationRefreshContract {
         service.geometry = pill
         service.syncPowerMonitoring()
         suite.expect(service.powerSampler != nil, "the native island watches for plug-in with every battery feature off")
-        service.notice = volume
+        service.notice = existing
         service.refreshPresentation(animated: false)
         suite.expect(service.windowHost?.coversSystemIsland == true && service.panel?.level == NotchPanel.systemIslandLevel,
                      "the pill normally draws Vorssaint above the system island")
         read(connected: true, percent: 60) // Connected but not yet charging.
-        suite.expect(service.power.externalConnected && service.notice == volume && service.reactions.isEmpty
+        suite.expect(service.power.externalConnected && service.notice == existing && service.reactions.isEmpty
                      && service.panel?.isVisible == false && !service.edgeClicksEnabled
                      && service.monitorsSystemFeedback && !service.acceptsSystemFeedback
                      && !service.acceptsUserInteraction && !service.showsSystemFeedback,
@@ -485,7 +487,7 @@ enum NotchPresentationRefreshContract {
         DispatchQueue.main.advance(0.125)
         suite.expect(service.panel?.isVisible == true && service.windowHost?.coversSystemIsland == true
                      && service.panel?.level == NotchPanel.systemIslandLevel && service.edgeClicksEnabled
-                     && service.expanded && service.selected == .music && service.notice == volume,
+                     && service.expanded && service.selected == .music && service.notice == existing,
                      "the current page returns above the system on the original deadline, still plugged in")
         read(connected: true, percent: 100)
         suite.expect(service.notice?.title == text.charged && service.reactions.last == .celebrate,
@@ -516,7 +518,7 @@ enum NotchPresentationRefreshContract {
             read(connected: false, percent: 60)
             read(connected: true, percent: 60, charging: true)
             suite.expect(service.notice?.title == text.charging && service.reactions.last == .love
-                         && service.nativeChargingWork == nil && service.panel?.isVisible == true,
+                         && service.nativeHUDWork.isEmpty && service.panel?.isVisible == true,
                          "a conventional notch or external display stays visible with its plug-in notice")
             service.routesBattery = false
         }
@@ -534,9 +536,71 @@ enum NotchPresentationRefreshContract {
         service.expanded = false
         UserDefaults.standard.hides = true
         DispatchQueue.main.advance(duration)
-        suite.expect(service.panel?.isVisible == false && service.panel?.withheldForNativeCharging == false,
+        suite.expect(service.panel?.isVisible == false && service.panel?.withheldForNativeHUD == false,
                      "expiry respects hide-until-hover rather than forcing an offscreen island back")
         UserDefaults.standard.hides = false
+    }
+
+    private static func nativeVolumeChecks(_ suite: TestSuite) {
+        let service = Service()
+        let monitor = NotchNativeVolumeKeys { service.nativeVolumeKeyPassed() }
+        func key(_ code: Int, _ state: Int = 0x0a00, flags: AppKit.NSEvent.ModifierFlags = [], subtype: Int16 = 8) {
+            // Passed to the observer only, never posted to macOS.
+            guard let input = AppKit.NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: flags,
+                timestamp: 0, windowNumber: 0, context: nil, subtype: subtype, data1: code << 16 | state, data2: -1) else {
+                suite.expect(false, "could not construct volume input fixture"); return
+            }
+            monitor.receive(input)
+        }
+        let duration = NotchNativeHUD.volume.duration
+        let conventional = service.geometry
+        service.geometry = NotchGeometry(screen: conventional.screen, safeAreaTop: 40, cameraWidth: 59)
+        service.notice = volume
+        service.refreshPresentation(animated: false)
+        suite.expect(service.prefersNativeVolumeKeys && !service.needsIslandVolumeKeyTap
+                     && service.notice == nil && service.panel?.isVisible == true,
+                     "an existing speaker notice from another display does not follow the island onto a pill")
+        key(0, 0x0b00); key(0, flags: .option); key(1, flags: .command); key(7, flags: .control)
+        key(16); key(2); key(0, subtype: 7)
+        suite.expect(service.nativeHUDWork.isEmpty, "key-ups, shortcuts and non-volume keys do not withdraw the pill")
+        key(0)
+        suite.expect(service.panel?.isVisible == false && !service.edgeClicksEnabled && !service.showsSystemFeedback,
+                     "a single native speaker key withdraws the whole expanded window, not just its notice")
+        DispatchQueue.main.advance(duration - 0.25)
+        key(0, 0x0a01)
+        service.selected = .music
+        service.refreshPresentation()
+        DispatchQueue.main.advance(0.5)
+        suite.expect(service.panel?.isVisible == false, "a repeat at the volume limit extends hiding without a changed HAL reading")
+        DispatchQueue.main.advance(duration - 0.5)
+        suite.expect(service.panel?.isVisible == true && service.expanded && service.selected == .music,
+                     "the last native repeat restores the current page without changing its state")
+        key(7)
+        service.yieldToNativeHUD(.charging)
+        DispatchQueue.main.advance(duration)
+        suite.expect(service.panel?.isVisible == false, "volume completion cannot uncover a still-active charging animation")
+        key(1, flags: [.option, .shift])
+        service.yieldToNativeHUD(.charging, active: false)
+        suite.expect(service.panel?.isVisible == false, "unplugging cannot uncover an active native fine-volume HUD")
+        DispatchQueue.main.advance(duration)
+        suite.expect(service.panel?.isVisible == true, "the island returns once both native HUDs finish")
+        key(7)
+        service.geometry = conventional
+        service.refreshPresentation()
+        suite.expect(!service.prefersNativeVolumeKeys && service.needsIslandVolumeKeyTap && service.panel?.isVisible == true,
+                     "the live window on a conventional display is not withheld by a pill's volume HUD")
+        DispatchQueue.main.advance(duration)
+        NSScreen.screens = [NSScreen(safeAreaInsets: NSEdgeInsets(top: 40, left: 0, bottom: 0, right: 0), notchCameraWidth: 59),
+                            NSScreen(safeAreaInsets: NSEdgeInsets(), notchCameraWidth: 0)]
+        defer { NSScreen.screens = [] }
+        service.followsPointer = true
+        service.showsOnAllDisplays = true
+        suite.expect(service.prefersNativeVolumeKeys && !service.needsIslandVolumeKeyTap,
+                     "a visible pill copy also needs the real native keys, not a HAL write from another display")
+        service.showsOnAllDisplays = false
+        service.geometry = NotchGeometry(screen: conventional.screen, safeAreaTop: 40, cameraWidth: 59)
+        suite.expect(service.prefersNativeVolumeKeys && service.needsIslandVolumeKeyTap,
+                     "pointer following keeps the routing tap ready for its next conventional display but leaves pill presses native")
     }
 
     static func run(_ suite: TestSuite) {
@@ -713,6 +777,7 @@ enum NotchPresentationRefreshContract {
         suite.expect(fullscreenSimulated.panel?.level == NotchPanel.normalLevel,
                      "the explicit cover-menus preference keeps the usual panel level")
         nativeChargingChecks(suite)
+        nativeVolumeChecks(suite)
         let missionControl = Service()
         missionControl.windowHost?.concealedForMissionControl = true
         suite.expect(!missionControl.acceptsSystemFeedback && !missionControl.acceptsUserInteraction

@@ -579,17 +579,7 @@ enum CommandBarCatalog {
             icon: .symbol("speaker.wave.2"),
             numericRange: 0...100,
             run: { value in
-                guard let value else { return }
-                let level = Double(value) / 100
-                guard AppVolumeMixer.setSystemOutputVolume(level) else {
-                    NSSound.beep()
-                    return
-                }
-                // Dynamic Island shows the level itself, and a floating copy
-                // would sit right below it.
-                if NotchSupport.routes(.volume), NotchService.shared.showVolume(level) { return }
-                QuickToolHUD.show(icon: "speaker.wave.2",
-                                  message: "\(FeatureStrings.commandBar(L10n.shared.language).volumeTitle) \(value)%")
+                if let value { applyVolume(percent: value) }
             }))
         }
 
@@ -1911,6 +1901,17 @@ enum CommandBarCatalog {
                                                   names.joined(separator: ", ")))
             }
         })
+    }
+
+    private static func applyVolume(percent: Int) {
+        let level = Double(percent) / 100
+        guard AppVolumeMixer.setSystemOutputVolume(level) else { NSSound.beep(); return }
+        if NotchSupport.routes(.volume), NotchService.shared.showVolume(level) { return }
+        // A direct mixer write need not produce a system HUD. Do not invent
+        // one on the pill; elsewhere the bar keeps its floating confirmation.
+        if (NSScreen.withMouse ?? NSScreen.screens.first)?.notchHasPillCamera == true { return }
+        QuickToolHUD.show(icon: "speaker.wave.2",
+                          message: "\(FeatureStrings.commandBar(L10n.shared.language).volumeTitle) \(percent)%")
     }
 
     /// Brightness lands on the display under the pointer, the screen where

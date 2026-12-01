@@ -21,6 +21,7 @@ struct NotchNotice: Equatable {
     var mascot: NotchMascotReaction? = nil
     /// A plug-in announced on another display must not follow the live window onto the pill.
     var isChargerConnection = false
+    var belongsToNativePill: Bool { isChargerConnection || event == .volume }
     /// A banner that replaces one still on screen keeps at least its wings,
     /// so a burst of messages does not resize the island with each one.
     var minimumWings = NotchNoticeWings.zero
@@ -212,7 +213,10 @@ final class NotchService: ObservableObject {
     private var awaitsTrackNotice = false
     private var powerSource: CFRunLoopSource?
     private var powerSampler: PowerSampler?
-    private var nativeChargingWork: DispatchWorkItem?
+    private var nativeHUDWork: [NotchNativeHUD: DispatchWorkItem] = [:]
+    private lazy var nativeVolumeKeys = NotchNativeVolumeKeys { [weak self] in
+        if !PreciseVolumeRollerService.shared.isRoutingKeys { self?.nativeVolumeKeyPassed() }
+    }
     private var captureID: UUID?
     private var captureFallback: (() -> Void)?
     private var captureClose: (() -> Void)?
@@ -1141,21 +1145,21 @@ final class NotchService: ObservableObject {
     }
     /// User actions can open the island even when automatic full-screen feedback is hidden.
     var acceptsUserInteraction: Bool {
-        presentationAvailable && !hiddenForNativeCharging
+        presentationAvailable && !hiddenForNativeHUD
     }
-    // Keep key listeners through a brief charging handoff, even if a
+    // Keep key listeners through a brief native HUD handoff, even if a
     // preference sync runs while the island can't take a new key press.
     var monitorsSystemFeedback: Bool {
         presentationAvailable && !hiddenInFullscreen
     }
     var acceptsSystemFeedback: Bool {
-        monitorsSystemFeedback && !hiddenForNativeCharging
+        monitorsSystemFeedback && !hiddenForNativeHUD
     }
     private var acceptsNotices: Bool {
         monitorsSystemFeedback && (!hiddenUntilHover || NotchSupport.hiddenShowsActivity())
     }
     var showsSystemFeedback: Bool {
-        acceptsNotices && !hiddenForNativeCharging
+        acceptsNotices && !hiddenForNativeHUD
     }
 
     var protectedWindowIDs: Set<CGWindowID> {
@@ -1226,6 +1230,7 @@ final class NotchService: ObservableObject {
         updateFullscreenDisplays()
         updateScreen()
         syncPowerMonitoring()
+        if hasPillDisplay { nativeVolumeKeys.start() } else { nativeVolumeKeys.stop() }
         syncAppFullscreenMonitoring()
         syncPointerFollowing()
         syncGestures()
@@ -1371,7 +1376,9 @@ final class NotchService: ObservableObject {
         awaitsTrackNotice = false
         subscriptions.removeAll()
         stopPower()
-        nativeChargingWork?.cancel(); nativeChargingWork = nil
+        nativeVolumeKeys.stop()
+        nativeHUDWork.values.forEach { $0.cancel() }
+        nativeHUDWork.removeAll()
         NotchMusicService.shared.stop()
         NotchAudioLevelService.shared.stop()
         CameraPreviewService.shared.hideEmbedded()
@@ -1625,7 +1632,7 @@ final class NotchService: ObservableObject {
     }
 
     func hover(_ entered: Bool) {
-        guard running, !suspended, !hiddenForNativeCharging,
+        guard running, !suspended, !hiddenForNativeHUD,
               !hiddenAtRestInFullscreen || watchesHiddenHover else { removeHoverExitMonitors(); return }
         let point = NSEvent.mouseLocation
         guard hoverState.acceptsHover(at: point) else { return }
@@ -2421,7 +2428,7 @@ final class NotchService: ObservableObject {
         }
         // Keep the notice and its ordinary expiry, but don't claim it was
         // shown (in particular, don't dismiss a native notification banner).
-        return !hiddenForNativeCharging
+        return !hiddenForNativeHUD
     }
 
     /// The strip keeps its outgoing button until another notice or page takes its place.
@@ -2708,15 +2715,15 @@ final class NotchService: ObservableObject {
     }
 
     func refreshPresentation(animated: Bool = true, transitionContent: NotchContentTransition = .none) {
-        panel?.withheldForNativeCharging = hiddenForNativeCharging
+        panel?.withheldForNativeHUD = hiddenForNativeHUD
         if geometry.hasPillCamera {
-            if notice?.isChargerConnection == true {
+            if notice?.belongsToNativePill == true {
                 noticeWork?.cancel(); noticeWork = nil
                 notice = nil
             }
-            if departingNotice?.isChargerConnection == true { endDeparture() }
+            if departingNotice?.belongsToNativePill == true { endDeparture() }
         }
-        if hiddenForNativeCharging {
+        if hiddenForNativeHUD {
             syncWindowLayer()
             hoverWork?.cancel(); hoverWork = nil
             removeHiddenHoverMonitors()
@@ -3297,9 +3304,9 @@ final class NotchService: ObservableObject {
         let outline = UserDefaults.standard.bool(forKey: DefaultsKey.notchOutlineEnabled)
         for screen in screens {
             let id = screen.notchDisplayID
-            let charging = nativeChargingWork != nil && screen.notchHasPillCamera
-            mirrors[id]?.host.panel.withheldForNativeCharging = charging
-            if charging {
+            let withheld = !nativeHUDWork.isEmpty && screen.notchHasPillCamera
+            mirrors[id]?.host.panel.withheldForNativeHUD = withheld
+            if withheld {
                 mirrors[id]?.model.shown = false
                 continue
             }
@@ -3972,7 +3979,7 @@ final class NotchService: ObservableObject {
     }
 
     private func syncWindowLayer() {
-        let coversSystemIsland = geometry.hasPillCamera && !session.screenSaverRunning && nativeChargingWork == nil
+        let coversSystemIsland = geometry.hasPillCamera && !session.screenSaverRunning && nativeHUDWork.isEmpty
         if captureControls == nil {
             // A simulated cutout yields to the menu bar when it reappears in full screen.
             panel?.level = hiddenInFullscreen && !geometry.isNotched && !NotchSupport.coversMenus()
@@ -4461,7 +4468,7 @@ final class NotchService: ObservableObject {
         }
     }
 
-    /// Shows the output's current level. False when there is no level to show.
+    /// False when there is no level to show or this display leaves volume to macOS.
     @discardableResult
     func showCurrentVolume() -> Bool {
         let mixer = AppVolumeMixer.shared
@@ -4534,7 +4541,7 @@ final class NotchService: ObservableObject {
     /// output's first reading. False leaves the confirmation to the caller.
     @discardableResult
     func showVolume(_ volume: Double, muted: Bool? = nil) -> Bool {
-        guard volume.isFinite else { return false }
+        guard volume.isFinite, !geometry.hasPillCamera else { return false }
         let value = muted == true ? 0 : min(1, max(0, volume))
         let mixer = AppVolumeMixer.shared
         let output = mixer.outputDevices.first { $0.uid == mixer.currentOutputDeviceUID }
@@ -4567,17 +4574,35 @@ final class NotchService: ObservableObject {
         show(NotchNotice(event: .inputSource, title: reading.code, detail: reading.name, symbol: "keyboard"))
     }
 
-    private var hiddenForNativeCharging: Bool {
-        nativeChargingWork != nil && geometry.hasPillCamera
+    private var hiddenForNativeHUD: Bool {
+        !nativeHUDWork.isEmpty && geometry.hasPillCamera
     }
 
     // A copy or the live island can arrive at the pill mid-animation.
-    private var watchesNativeCharging: Bool {
+    private var hasPillDisplay: Bool {
         geometry.hasPillCamera || NSScreen.screens.contains(where: \.notchHasPillCamera)
     }
 
+    /// The system must own the physical key to produce its volume HUD.
+    /// Copies on a pill need the same handoff even if the live page is elsewhere.
+    var prefersNativeVolumeKeys: Bool {
+        running && !suspended && (geometry.hasPillCamera || showsOnAllDisplays && hasPillDisplay)
+    }
+
+    func nativeVolumeKeyPassed() {
+        guard running, !suspended, hasPillDisplay else { return }
+        yieldToNativeHUD(.volume)
+    }
+
+    var needsIslandVolumeKeyTap: Bool {
+        // A pointer-following island may switch displays during a held key;
+        // keep its routing tap there to deliver the release to the original owner.
+        monitorsSystemFeedback
+            && (!prefersNativeVolumeKeys || followsPointer && !showsOnAllDisplays && NSScreen.screens.count > 1)
+    }
+
     private func syncPowerMonitoring() {
-        if watchesNativeCharging || NotchSupport.routes(.battery) || idleContent == .battery || NotchMascotSupport.isEnabled() {
+        if hasPillDisplay || NotchSupport.routes(.battery) || idleContent == .battery || NotchMascotSupport.isEnabled() {
             if powerSource == nil { startPower() }
         } else { stopPower() }
     }
@@ -4606,20 +4631,21 @@ final class NotchService: ObservableObject {
         powerSampler = nil
     }
 
-    /// Withhold the pill's window, not the current page or activity.
-    /// IOKit reports the connection edge, not the end of the native animation.
-    private func yieldToNativeCharging(_ yield: Bool) {
-        nativeChargingWork?.cancel()
-        nativeChargingWork = nil
-        if yield {
-            let work = DispatchWorkItem { [weak self] in self?.yieldToNativeCharging(false) }
-            nativeChargingWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + NotchSupport.nativeChargingDuration, execute: work)
-        }
+    /// Only the first HUD withdraws the window and the last one restores it.
+    /// A held volume key extends its own deadline without redrawing or shortening charging.
+    private func yieldToNativeHUD(_ hud: NotchNativeHUD, active: Bool = true) {
         guard running, !suspended else { return }
+        let wasIdle = nativeHUDWork.isEmpty
+        nativeHUDWork.removeValue(forKey: hud)?.cancel()
+        if active {
+            let work = DispatchWorkItem { [weak self] in self?.yieldToNativeHUD(hud, active: false) }
+            nativeHUDWork[hud] = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + hud.duration, execute: work)
+        }
+        guard wasIdle != nativeHUDWork.isEmpty else { return }
         if geometry.hasPillCamera {
             refreshPresentation(animated: false)
-            if !yield, panel?.isVisible == true { resumePointerTracking() }
+            if nativeHUDWork.isEmpty, panel?.isVisible == true { resumePointerTracking() }
         } else { syncMirrors() }
     }
 
@@ -4629,9 +4655,9 @@ final class NotchService: ObservableObject {
         let next = sampler.sample()
         let pluggedIn = !before.externalConnected && next.externalConnected
         let unplugged = before.externalConnected && !next.externalConnected
-        if pluggedIn, watchesNativeCharging { yieldToNativeCharging(true) }
+        if pluggedIn, hasPillDisplay { yieldToNativeHUD(.charging) }
         power = next
-        if unplugged, nativeChargingWork != nil { yieldToNativeCharging(false) }
+        if unplugged { yieldToNativeHUD(.charging, active: false) }
         let announcesPlugIn = pluggedIn && !geometry.hasPillCamera
         let low = (next.chargePercent ?? 100) <= 20 && (before.chargePercent ?? 0) > 20
         let charged = before.externalConnected && next.externalConnected
@@ -5441,7 +5467,7 @@ extension NotchService {
 }
 
 extension NSScreen {
-    fileprivate var notchHasPillCamera: Bool {
+    var notchHasPillCamera: Bool {
         NotchLayout.hasPillCamera(safeAreaTop: safeAreaInsets.top, cameraWidth: notchCameraWidth)
     }
 

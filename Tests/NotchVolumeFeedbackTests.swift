@@ -33,6 +33,7 @@ enum NotchVolumeFeedbackTests {
     }
 
     class State {
+        var geometry = NotchGeometry(screen: CGRect(x: 0, y: 0, width: 1440, height: 900), safeAreaTop: 32, cameraWidth: 180)
         var subscriptions = Set<AnyCancellable>()
         var volumeDeviceUID: String?
         var volumeBaseline: Double?
@@ -110,6 +111,21 @@ enum NotchVolumeFeedbackTests {
             let mixer = AppVolumeMixer()
             AppVolumeMixer.shared = mixer
             let service = Service()
+            service.geometry = NotchGeometry(screen: service.geometry.screen, safeAreaTop: 40, cameraWidth: 59)
+            service.expanded = true
+            service.bindVolumeEvents()
+            drain()
+            mixer.systemOutputVolume = 0.6
+            mixer.systemOutputMuted = true
+            drain()
+            suite.expect(service.presented.isEmpty && !service.showCurrentVolume() && !service.showVolume(0.5)
+                         && service.volumeBaseline == 0.6 && service.muteBaseline == true && service.expanded,
+                         "native output and mute changes update the baseline without hiding the slider or showing any speaker strip")
+            service.subscriptions.removeAll()
+            mixer.systemOutputVolume = 0.3
+            mixer.systemOutputMuted = false
+            service.expanded = false
+            service.geometry = NotchGeometry(screen: service.geometry.screen, safeAreaTop: 32, cameraWidth: 180)
             service.bindVolumeEvents()
             drain()
             suite.expect(service.presented.isEmpty, "starting volume observation establishes a silent baseline")

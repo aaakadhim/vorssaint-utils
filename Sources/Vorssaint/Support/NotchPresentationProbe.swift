@@ -584,12 +584,29 @@ enum NotchPresentationProbe {
         // panel. WindowServer, not just AppKit, must withdraw the whole thing.
         host.panel.level = NotchPanel.systemIslandLevel
         host.setCoversSystemIsland(true)
-        if onScreen() != true { failures.append("the test panel was not ordered into WindowServer before plug-in") }
-        host.panel.withheldForNativeCharging = true
-        host.panel.level = NotchPanel.normalLevel
-        host.setCoversSystemIsland(false)
+        if onScreen() != true { failures.append("the test panel was not ordered into WindowServer before the native HUD") }
+        let keys = NotchNativeVolumeKeys {
+            host.panel.withheldForNativeHUD = true
+            host.panel.level = NotchPanel.normalLevel
+            host.setCoversSystemIsland(false)
+        }
+        if CGPreflightListenEventAccess() {
+            keys.start()
+            if !keys.probeTapEnabled { failures.append("could not attach the passive native-volume observer with existing access") }
+            keys.stop()
+        }
+        if let press = NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: [], timestamp: 0,
+                                          windowNumber: 0, context: nil, subtype: 8, data1: 0x0a00, data2: -1) {
+            keys.receive(press) // Deliver to the probe only, never to the system.
+        }
         host.panel.orderFrontRegardless()
-        if onScreen() != false { failures.append("a charging handoff left the panel or its backing onscreen") }
+        if onScreen() != false { failures.append("a native volume handoff left the panel or its backing onscreen") }
+        if screen.notchHasPillCamera,
+           BrightnessOSD.feedbackScreen(for: screen.notchDisplayID, kind: .volume) != nil
+            || BrightnessOSD.feedbackScreen(for: screen.notchDisplayID, kind: .mutedVolume) != nil
+            || BrightnessOSD.feedbackScreen(for: screen.notchDisplayID, kind: .brightness) == nil {
+            failures.append("the fallback overlay on a real pill must allow brightness but not speaker level or mute")
+        }
         return failures
     }
 

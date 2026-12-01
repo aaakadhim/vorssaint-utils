@@ -117,6 +117,30 @@ enum CommandBarFeatureTests {
         static func copyAnswer(_ text: String) { copied.append(text) }
     }
 
+    enum VolumeHost {
+        typealias L10n = CatalogBuildHost.L10n
+        typealias NSSound = BrightnessHost.Sound
+        typealias QuickToolHUD = CopyAnswerHost.HUD
+        enum AppVolumeMixer {
+            static var writes: [Double] = []
+            static func setSystemOutputVolume(_ value: Double) -> Bool { writes.append(value); return true }
+        }
+        struct NSScreen {
+            static var withMouse: Self?
+            static let screens: [Self] = []
+            let notchHasPillCamera: Bool
+        }
+        enum NotchSupport {
+            static var routed = true
+            static func routes(_ event: NotchEvent) -> Bool { routed }
+        }
+        final class NotchService {
+            static let shared = NotchService()
+            var shown = false
+            func showVolume(_ value: Double) -> Bool { shown }
+        }
+    }
+
     /// Runs the production `applyBrightness` with two screens, one of which
     /// the brightness service cannot drive, and records where it lands.
     enum BrightnessHost {
@@ -818,18 +842,21 @@ enum CommandBarFeatureTests {
                    "the retry after a refresh looks for the display the command started on, found \(set) and \(BrightnessHost.Sound.beeps) beeps")
         }
         BrightnessHost.Service.shared.onRefresh = nil
-        let volumeActionCode = commandBarCatalogLines.firstIndex {
-            isCodeLine($0) && $0.contains("id: \"action.volume\"")
-        }.map {
-            commandBarCatalogLines[$0...]
-                .prefix { !$0.contains("id: \"action.soundMute\"") }
-                .filter(isCodeLine)
-                .joined(separator: "\n")
-        } ?? ""
-        suite.expect(volumeActionCode.contains("QuickToolHUD.show(")
-                && volumeActionCode.components(separatedBy: "QuickToolHUD.show(")[0]
-                    .contains("NotchSupport.routes(.volume), NotchService.shared.showVolume(level) { return }"),
-               "volume from the bar reports in Dynamic Island when it can, and floats its confirmation only otherwise")
+        for pill in [false, true] {
+            VolumeHost.NSScreen.withMouse = .init(notchHasPillCamera: pill)
+            for routed in [false, true] {
+                VolumeHost.NotchSupport.routed = routed
+                for shown in [false, true] {
+                    VolumeHost.NotchService.shared.shown = shown
+                    VolumeHost.QuickToolHUD.shown = []
+                    VolumeHost.AppVolumeMixer.writes = []
+                    VolumeHost.applyVolume(percent: 37)
+                    suite.expect(VolumeHost.AppVolumeMixer.writes == [0.37]
+                                 && VolumeHost.QuickToolHUD.shown.count == (!pill && !(routed && shown) ? 1 : 0),
+                                 "Command Bar sets volume once; only a non-pill display gets a fallback confirmation")
+                }
+            }
+        }
 
         // MARK: Compact mode, what an empty field shows
         suite.expect(CommandBarHome.showsBrowseList(compact: false, hasCategory: false, isPeeking: false),

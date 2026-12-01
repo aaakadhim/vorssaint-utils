@@ -38,13 +38,13 @@ enum NotchPanelTests {
         window.acceptsKeyFocus = true
         window.orderFrontRegardless()
         expect(window.isVisible, "the native panel starts ordered in")
-        window.withheldForNativeCharging = true
+        window.withheldForNativeHUD = true
         expect(!window.isVisible && !window.canBecomeKey, "withholding orders the whole AppKit panel out and releases its keyboard")
         window.orderFrontRegardless()
         window.order(.below, relativeTo: 0)
         window.orderFront(nil)
         expect(!window.isVisible, "queued front, relative and ordinary orders cannot put withheld pixels back onscreen")
-        window.withheldForNativeCharging = false
+        window.withheldForNativeHUD = false
         expect(!window.isVisible, "ending the handoff does not bypass the service's current visibility policy")
         window.orderFrontRegardless()
         expect(window.isVisible && window.canBecomeKey, "normal presentation can order the panel back in after charging")

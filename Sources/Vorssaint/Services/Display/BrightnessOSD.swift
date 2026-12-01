@@ -24,14 +24,7 @@ enum BrightnessOSD {
         if kind == .brightness, NotchSupport.routes(.brightness), NotchService.shared.showBrightness(level) {
             return
         }
-        // A display mirroring another has no screen of its own; the overlay
-        // goes on the screen the mirror set shares, in hardware or software.
-        let sharedScreenID = CGDisplayPrimaryDisplay(displayID)
-        let mirroredID = CGDisplayMirrorsDisplay(displayID)
-        guard let screen = NSScreen.screens.first(where: {
-            let number = ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
-            return number == displayID || number == sharedScreenID || number == mirroredID
-        }) else { return }
+        guard let screen = feedbackScreen(for: displayID, kind: kind) else { return }
 
         // One hosting controller for the panel's lifetime: a slider drag
         // shows dozens of updates a second, and rebuilding the SwiftUI host
@@ -76,6 +69,18 @@ enum BrightnessOSD {
         let work = DispatchWorkItem { dismiss() }
         dismissWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
+    }
+
+    static func feedbackScreen(for displayID: CGDirectDisplayID, kind: BrightnessOSDView.Kind) -> NSScreen? {
+        // A display mirroring another has no screen of its own. Decide on
+        // the actual destination so an external speaker HUD never lands on a pill.
+        let sharedScreenID = CGDisplayPrimaryDisplay(displayID)
+        let mirroredID = CGDisplayMirrorsDisplay(displayID)
+        guard let screen = NSScreen.screens.first(where: {
+            let number = ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+            return number == displayID || number == sharedScreenID || number == mirroredID
+        }), kind == .brightness || !screen.notchHasPillCamera else { return nil }
+        return screen
     }
 
     /// Releases the window entirely; the disabled feature owns no panel.

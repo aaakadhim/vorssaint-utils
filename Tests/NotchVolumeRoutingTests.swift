@@ -8,9 +8,18 @@ private typealias ProductionNotchSupport = NotchSupport
 
 enum NotchVolumeRoutingTests {
     typealias DispatchQueue = MixerOutputAdjustmentContract.DispatchQueue
+    enum AppFeature {
+        case mixer
+        var isAvailable: Bool { true }
+    }
     enum AppVolumeMixer {
         typealias OutputKeyResult = MixerOutputAdjustmentContract.Mixer.OutputKeyResult
         static var shared = MixerOutputAdjustmentContract.Mixer()
+    }
+    enum BrightnessOSD {
+        enum Kind { case volume, mutedVolume }
+        static var destinations: [CGDirectDisplayID] = []
+        static func show(displayID: CGDirectDisplayID, level: Double, kind: Kind) { destinations.append(displayID) }
     }
     enum UserDefaults {
         static let standard = UserDefaults.self
@@ -30,10 +39,11 @@ enum NotchVolumeRoutingTests {
         static let shared = NotchService()
         let monitorsSystemFeedback = true
         let showsSystemFeedback = true
+        var prefersNativeVolumeKeys = false
         var shownLevels: [Double] = []
         @discardableResult func showCurrentVolume() -> Bool {
             let mixer = AppVolumeMixer.shared
-            if let level = mixer.systemOutputVolume {
+            if !prefersNativeVolumeKeys, let level = mixer.systemOutputVolume {
                 shownLevels.append(mixer.systemOutputMuted == true ? 0 : level)
                 return true
             }
@@ -56,13 +66,16 @@ enum NotchVolumeRoutingTests {
     }
     class State {
         var monitorVolumeKeysHeld: [BrightnessSupport.VolumeKeyAction: BrightnessSupport.SpeakerTarget] = [:]
-        static func showMonitorFeedback() { NotchService.shared.showCurrentVolume() }
         var notchKeyGate = NotchVolumeKeyGate()
+        var nativeFinePresses: [Int32: Bool] = [:]
+        var keyOwnership = PreciseVolumeKeyOwnership()
         var gate = PreciseVolumeRollerGate()
         var feedbackStep = 0
         var feedback: (key: Int32, step: Int, released: Bool, applied: Bool)?
         static var forwardedReleases: [Int32] = []
+        static var postedFineSteps: [Int32] = []
         static func postForwardedRelease(_ code: Int32) { forwardedReleases.append(code) }
+        static func postFineStep(_ code: Int32) { postedFineSteps.append(code) }
         func playFeedbackIfReady() {}
     }
 
@@ -76,7 +89,10 @@ enum NotchVolumeRoutingTests {
             AppVolumeMixer.shared = MixerOutputAdjustmentContract.Mixer()
             AppVolumeMixer.shared.selectOutput(1, volume: 0.5, muted: false)
             Service.forwardedReleases = []
+            Service.postedFineSteps = []
+            BrightnessOSD.destinations = []
             NotchService.shared.shownLevels = []
+            NotchService.shared.prefersNativeVolumeKeys = false
             return Service()
         }
         func drain() {
@@ -91,6 +107,39 @@ enum NotchVolumeRoutingTests {
         }
 
         var service = reset()
+        NotchService.shared.prefersNativeVolumeKeys = true
+        let native = CGEvent()
+        for key in [PreciseVolumeMediaKey.volumeUp, .volumeDown, .mute, .mute] {
+            for state in [0x0a00, 0x0a01, 0x0b00] {
+                let incoming = NSEvent(data1: Int(key.rawValue) << 16 | state)
+                suite.expect(!service.consumesVolumeKey(incoming, event: native) && native.flags.isEmpty,
+                             "with the roller off, macOS receives the original native volume/mute press, repeat and release")
+            }
+        }
+        drain()
+        suite.expect(Hardware.writes.isEmpty && native.posts == 0 && Service.forwardedReleases.isEmpty
+                     && Service.postedFineSteps.isEmpty && NotchService.shared.shownLevels.isEmpty,
+                     "the native keys schedule no HAL adjustment, replay, fine-step replacement, or Vorssaint notice")
+        _ = service.consumesVolumeKey(NSEvent(data1: 0x0a00), event: native)
+        NotchService.shared.prefersNativeVolumeKeys = false
+        suite.expect(!service.consumesVolumeKey(NSEvent(data1: 0x0a01), event: native)
+                     && !service.consumesVolumeKey(NSEvent(data1: 0x0b00), event: native),
+                     "switching to another display cannot intercept half of a native press")
+        NotchService.shared.prefersNativeVolumeKeys = true
+        UserDefaults.precise = true
+        let fineDown = CGEvent(), fineUp = CGEvent()
+        suite.expect(!service.consumesVolumeKey(NSEvent(data1: 0x0a00), event: fineDown)
+                     && !service.consumesVolumeKey(NSEvent(data1: 0x0b00), event: fineUp)
+                     && fineDown.flags == [.maskAlternate, .maskShift] && fineUp.flags == fineDown.flags
+                     && Service.postedFineSteps.isEmpty && Hardware.writes.isEmpty,
+                     "opt-in precision uses native fine modifiers on the original pair instead of posting another press")
+        service.gate.minimumSpacing = 30
+        let bounce = CGEvent()
+        suite.expect(service.consumesVolumeKey(NSEvent(data1: 0x0a00), event: bounce)
+                     && service.consumesVolumeKey(NSEvent(data1: 0x0b00), event: bounce)
+                     && bounce.posts == 0 && Service.postedFineSteps.isEmpty,
+                     "a filtered precise roller click sends neither half to macOS")
+        service = reset()
         let lostMute = CGEvent()
         suite.expect(press(.mute, service: service, event: lostMute), "supported mute is accepted before dispatch")
         AppVolumeMixer.shared.systemOutputMuted = nil
@@ -317,5 +366,17 @@ enum NotchVolumeRoutingTests {
         suite.expect(NotchService.shared.shownLevels.count == 2 && Hardware.writes.isEmpty,
                      "a rejected DDC transaction never announces a new level or writes HAL")
 
+        service = reset()
+        NotchService.shared.prefersNativeVolumeKeys = true
+        let external = DisplaySpeakerVolumeTests.connect(AppVolumeMixer.shared, raw: 20)
+        let physical = CGEvent()
+        suite.expect(service.consumesVolumeKey(NSEvent(data1: 0x0a00), event: physical)
+                     && service.consumesVolumeKey(NSEvent(data1: 0x0b00), event: physical),
+                     "a configured external DDC speaker still owns its press and release on a pill-camera Mac")
+        external.finish()
+        suite.expect(external.writtenIDs == [7] && BrightnessOSD.destinations == [7] && Hardware.writes.isEmpty
+                     && NotchService.shared.shownLevels.isEmpty && physical.posts == 0,
+                     "the external monitor is adjusted once and any fallback is directed to it, never to the live pill")
+        NotchService.shared.prefersNativeVolumeKeys = false
     }
 }

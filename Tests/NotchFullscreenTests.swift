@@ -46,7 +46,10 @@ enum NotchFullscreenTests {
         func start() { running = true }
         func stop() { running = false }
     }
-    enum NSScreen { static var screensHaveSeparateSpaces = true }
+    enum NSScreen {
+        static let screens = [1]
+        static var screensHaveSeparateSpaces = true
+    }
     enum SpaceWindowBridge {
         static var value: Topology?
         static var reads = 0
@@ -58,7 +61,8 @@ enum NotchFullscreenTests {
     }
     class State {
         var running = true, suspended = false, hiddenInFullscreen = false
-        let hiddenForNativeCharging = false
+        let hiddenForNativeHUD = false
+        let prefersNativeVolumeKeys = false, followsPointer = false, showsOnAllDisplays = false
         var hoverEmphasized = false
         var panel: Bool? = true
         var windowHost: Host? = Host()

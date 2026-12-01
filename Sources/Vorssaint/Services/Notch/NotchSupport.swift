@@ -1716,10 +1716,19 @@ enum NotchEvent: String, CaseIterable {
     }
 }
 
-enum NotchSupport {
-    /// Includes the tail of macOS's dismissal, independent of Vorssaint's battery notice.
-    static let nativeChargingDuration: TimeInterval = 5
+enum NotchNativeHUD: Hashable {
+    case charging, volume
 
+    /// Includes the native fade. A volume key renews its own deadline on every repeat.
+    var duration: TimeInterval {
+        switch self {
+        case .charging: return 5
+        case .volume: return 2.5
+        }
+    }
+}
+
+enum NotchSupport {
     /// Whether a connected display has a camera housing, wherever the island
     /// is: it can be off, withdrawn with the lid closed or on another display.
     static var hasNotchedDisplay: Bool {

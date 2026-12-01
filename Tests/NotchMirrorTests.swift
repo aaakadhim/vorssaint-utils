@@ -28,8 +28,8 @@ enum NotchMirrorContract {
     enum NotchContentTransition { case none, replace }
     final class Panel {
         var isVisible = false
-        var withheldForNativeCharging = false {
-            didSet { if withheldForNativeCharging { isVisible = false } }
+        var withheldForNativeHUD = false {
+            didSet { if withheldForNativeHUD { isVisible = false } }
         }
         var sharingType = NSWindow.SharingType.readOnly
         var orders = 0
@@ -87,7 +87,7 @@ enum NotchMirrorContract {
     class State {
         var showsOnAllDisplays = true, running = true, suspended = false
         var windowHost: Host? = Host()
-        var nativeChargingWork: DispatchWorkItem?
+        var nativeHUDWork: [NotchNativeHUD: DispatchWorkItem] = [:]
         var mirrorHeldForArrival: CGDirectDisplayID?
         var displayID: CGDirectDisplayID? = 1
         var mirrors: [CGDirectDisplayID: NotchMirror] = [:]
@@ -388,7 +388,7 @@ enum NotchMirrorContract {
                      && camera.model.geometry.surfaceShift == camera.model.geometry.systemIslandShift
                      && camera.model.geometry.surfaceShift > 0,
                      "the bare copy's tap area follows the native privacy indicator to the right")
-        service.nativeChargingWork = DispatchWorkItem {}
+        service.nativeHUDWork[.charging] = DispatchWorkItem {}
         service.syncMirrors()
         suite.expect(!camera.host.panel.isVisible && !camera.model.shown && other.host.panel.isVisible,
                      "charging removes only the pill's copy, even when the live island is elsewhere")
@@ -401,10 +401,14 @@ enum NotchMirrorContract {
                      "neither a held arrival nor an activity change redraws the pill copy; other copies stay live")
         service.displayID = 2
         service.mirrorHeldForArrival = nil
-        service.nativeChargingWork = nil
+        service.nativeHUDWork.removeAll()
         service.syncMirrors()
         suite.expect(camera.host.panel.isVisible && camera.model.shown && camera.model.activity == .timer,
                      "after the native animation the copy returns with its current strip, not a saved image")
+        service.nativeHUDWork[.volume] = DispatchWorkItem {}
+        service.syncMirrors()
+        suite.expect(!camera.host.panel.isVisible && other.host.panel.isVisible,
+                     "a native volume HUD also removes only the pill's copy")
     }
 
     /// A pending arrival may retain an eligible copy, but cannot overrule the

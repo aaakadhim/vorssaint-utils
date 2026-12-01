@@ -94,7 +94,7 @@ enum NotchHoverTests {
         var fullscreenCompact: Bool { hiddenInFullscreen && !expanded && !peeking }
         var showsSystemFeedback = true, routesNotices = true
         var acceptsNotices: Bool { showsSystemFeedback }
-        var hiddenForNativeCharging = false
+        var hiddenForNativeHUD = false
         /// Hidden until hover and set to show activity, as Settings has it.
         var hiddenShowsActivity = false
         var running = true, suspended = false, inside = false, hoverEmphasized = false
@@ -192,7 +192,7 @@ enum NotchHoverTests {
         }
         let volume = NotchNotice(event: .volume, title: "Volume", detail: "50%", symbol: "speaker.wave.2.fill", level: 0.5)
         let withheld = Service()
-        withheld.hiddenForNativeCharging = true
+        withheld.hiddenForNativeHUD = true
         let banner = NotchNotice(event: .systemNotification, title: "Message", detail: "Hello", symbol: "bell")
         suite.expect(!withheld.show(banner) && withheld.notice == banner,
                      "a notice received during native charging stays current without claiming the native banner was shown by the island")

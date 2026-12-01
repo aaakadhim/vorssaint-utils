@@ -12,10 +12,14 @@ final class PreciseVolumeRollerService: ObservableObject {
     @Published private(set) var tapFailed = false
 
     private var tap: CFMachPort?
+    var isRoutingKeys: Bool { tap.map { CGEvent.tapIsEnabled(tap: $0) } == true }
     private var source: CFRunLoopSource?
     private var gate = PreciseVolumeRollerGate()
     private var keyOwnership = PreciseVolumeKeyOwnership()
     private var notchKeyGate = NotchVolumeKeyGate()
+    /// For an opted-in fine step on a native pill, modify the original pair.
+    /// A filtered wheel click must drop both halves, not an orphan key-up.
+    private var nativeFinePresses: [Int32: Bool] = [:]
     /// Monitor volume presses this tap claimed and has not yet seen released,
     /// so their key-ups are consumed too. Main thread only: the tap runs there.
     private var monitorVolumeKeysHeld: [BrightnessSupport.VolumeKeyAction: BrightnessSupport.SpeakerTarget] = [:]
@@ -35,7 +39,7 @@ final class PreciseVolumeRollerService: ObservableObject {
     func syncWithPreferences() {
         let wanted = (AppFeature.mixer.isAvailable
             && (UserDefaults.standard.bool(forKey: DefaultsKey.preciseVolumeRollerEnabled)
-                || (NotchSupport.routes(.volume) && NotchService.shared.monitorsSystemFeedback)))
+                || (NotchSupport.routes(.volume) && NotchService.shared.needsIslandVolumeKeyTap)))
             || BrightnessService.shared.wantsMonitorVolumeKeys
         if SessionActivitySupport.tapShouldRun(featureWanted: wanted,
                                                accessibilityGranted: AXIsProcessTrusted(),
@@ -65,6 +69,7 @@ final class PreciseVolumeRollerService: ObservableObject {
         source = nil
         gate.reset()
         notchKeyGate = NotchVolumeKeyGate()
+        nativeFinePresses.removeAll()
         feedback = nil
         keyOwnership = PreciseVolumeKeyOwnership()
         monitorVolumeKeysHeld = [:]
@@ -122,30 +127,41 @@ final class PreciseVolumeRollerService: ObservableObject {
         guard type.rawValue == CleaningSystemKeyEvent.systemDefinedEventTypeRawValue,
               let nsEvent = NSEvent(cgEvent: event),
               nsEvent.subtype.rawValue == 8 else { return Unmanaged.passUnretained(event) }
-        if PreciseVolumeKeyEvents.isPosted(event) {
-            return Unmanaged.passUnretained(event)
-        }
-        if routeMonitorVolume(nsEvent, flags: event.flags) { return nil }
-        guard AppFeature.mixer.isAvailable else { return Unmanaged.passUnretained(event) }
-        if routeNotchVolume(nsEvent, event: event) { return nil }
-        guard UserDefaults.standard.bool(forKey: DefaultsKey.preciseVolumeRollerEnabled),
-              let volumePress = Self.volumePress(fromData1: nsEvent.data1) else {
-            return Unmanaged.passUnretained(event)
-        }
+        if !PreciseVolumeKeyEvents.isPosted(event), consumesVolumeKey(nsEvent, event: event) { return nil }
+        if NotchNativeVolumeKeys.showsHUD(for: nsEvent) { NotchService.shared.nativeVolumeKeyPassed() }
+        return Unmanaged.passUnretained(event)
+    }
 
-        if keyOwnership.leavesToSystem(
-            keyCode: volumePress.keyCode, isDown: volumePress.isDown, isRepeat: volumePress.isRepeat,
+    private func consumesVolumeKey(_ nsEvent: NSEvent, event: CGEvent) -> Bool {
+        if routeMonitorVolume(nsEvent, flags: event.flags) { return true }
+        guard AppFeature.mixer.isAvailable else { return false }
+        if routeNotchVolume(nsEvent, event: event) { return true }
+        guard let volumePress = Self.volumePress(fromData1: nsEvent.data1) else { return false }
+        let precise = UserDefaults.standard.bool(forKey: DefaultsKey.preciseVolumeRollerEnabled)
+        let code = volumePress.keyCode
+        if volumePress.isDown && !volumePress.isRepeat {
+            nativeFinePresses[code] = nil
+            if precise, NotchService.shared.prefersNativeVolumeKeys,
+               event.flags.isDisjoint(with: [.maskAlternate, .maskCommand, .maskControl]) {
+                nativeFinePresses[code] = gate.accepts(volumePress.direction, at: ProcessInfo.processInfo.systemUptime)
+            }
+        }
+        if let admitted = nativeFinePresses[code] {
+            if !volumePress.isDown { nativeFinePresses[code] = nil }
+            guard admitted else { return true }
+            if volumePress.isDown && volumePress.isRepeat,
+               !gate.accepts(volumePress.direction, at: ProcessInfo.processInfo.systemUptime) { return true }
+            event.flags.formUnion([.maskAlternate, .maskShift])
+            return false
+        }
+        guard precise, !keyOwnership.leavesToSystem(
+            keyCode: code, isDown: volumePress.isDown, isRepeat: volumePress.isRepeat,
             option: event.flags.contains(.maskAlternate),
-            commandOrControl: !event.flags.isDisjoint(with: [.maskCommand, .maskControl])) {
-            return Unmanaged.passUnretained(event)
+            commandOrControl: !event.flags.isDisjoint(with: [.maskCommand, .maskControl])) else { return false }
+        if volumePress.isDown, gate.accepts(volumePress.direction, at: ProcessInfo.processInfo.systemUptime) {
+            Self.postFineStep(code)
         }
-
-        guard volumePress.isDown else { return nil }
-        guard gate.accepts(volumePress.direction, at: ProcessInfo.processInfo.systemUptime) else {
-            return nil
-        }
-        Self.postFineStep(volumePress.keyCode)
-        return nil
+        return true
     }
 
     /// Routes a volume press to the monitor the sound plays through, when macOS
@@ -227,7 +243,7 @@ final class PreciseVolumeRollerService: ObservableObject {
         let action = notchKeyGate.handle(
             keyCode: code, state: state, isRepeat: nsEvent.data1 & 1 != 0,
             enabled: NotchSupport.routes(.volume) && NotchService.shared.monitorsSystemFeedback,
-            acceptsNewPress: NotchService.shared.showsSystemFeedback,
+            acceptsNewPress: !NotchService.shared.prefersNativeVolumeKeys && NotchService.shared.showsSystemFeedback,
             hasVolume: mixer.systemOutputVolume != nil && !mixer.outputIsMonitorSpeakers,
             hasMute: mixer.systemOutputMuted != nil && !mixer.outputIsMonitorSpeakers,
             option: event.flags.contains(.maskAlternate), shift: event.flags.contains(.maskShift),
