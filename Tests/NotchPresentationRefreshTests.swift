@@ -451,7 +451,7 @@ enum NotchPresentationRefreshContract {
         let pill = NotchGeometry(screen: notch.screen, safeAreaTop: 40, cameraWidth: 59)
         let external = NotchGeometry(screen: notch.screen, safeAreaTop: 0, cameraWidth: 0)
         let text = FeatureStrings.notch(.enUS)
-        let duration = NotchEvent.battery.duration
+        let duration: TimeInterval = 5
         func read(connected: Bool, percent: Int, charging: Bool = false) {
             service.powerSampler?.reading = PowerReading(chargePercent: percent, isCharging: charging,
                                                          externalConnected: connected)
@@ -471,7 +471,7 @@ enum NotchPresentationRefreshContract {
                      && service.monitorsSystemFeedback && !service.acceptsSystemFeedback
                      && !service.acceptsUserInteraction && !service.showsSystemFeedback,
                      "plug-in takes the whole live window offscreen without replacing its content or claiming feedback")
-        DispatchQueue.main.advance(duration / 2)
+        DispatchQueue.main.advance(4)
         let sampler = service.powerSampler
         service.syncPowerMonitoring()
         suite.expect(service.powerSampler === sampler, "a preference sync retains the power-edge baseline")
@@ -479,8 +479,10 @@ enum NotchPresentationRefreshContract {
         service.selected = .music
         service.refreshPresentation()
         suite.expect(service.panel?.isVisible == false && service.windowHost?.coversSystemIsland == false,
-                     "a page or power refresh cannot put the live window behind or above the native animation")
-        DispatchQueue.main.advance(duration / 2)
+                     "the native animation stays alone at the old four-second deadline, even after a refresh")
+        DispatchQueue.main.advance(0.875)
+        suite.expect(service.panel?.isVisible == false, "the native dismissal still owns the pill just before five seconds")
+        DispatchQueue.main.advance(0.125)
         suite.expect(service.panel?.isVisible == true && service.windowHost?.coversSystemIsland == true
                      && service.panel?.level == NotchPanel.systemIslandLevel && service.edgeClicksEnabled
                      && service.expanded && service.selected == .music && service.notice == volume,

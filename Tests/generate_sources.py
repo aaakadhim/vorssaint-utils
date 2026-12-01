@@ -1538,7 +1538,9 @@ def main():
           + declaration(notch, "    func toggleMusicStripSong(")
               .replace("    func toggleMusicStripSong", "    @discardableResult\n    func toggleMusicStripSong", 1)
           + "}\n}\n")
-    music_visibility = "".join(declaration(notch, prefix).replace("    private ", "    ", 1) for prefix in [
+    resting_size = declaration(notch, "    private func restingSize(on").replace(
+        "AgentUsageService.shared.snapshot.seen.isEmpty", "seenAgents.isEmpty")
+    music_visibility = resting_size + "".join(declaration(notch, prefix).replace("    private ", "    ", 1) for prefix in [
         "    private var hiddenUntilHover:", "    var fullscreenCompact:", "    var idleContent:", "    var hasMusicActivity:",
         "    private func musicStripHolds(", "    var compactActivity:",
         "    var compactActivityGeometry:", "    private func compactGeometry(", "    var compactActivities:",
@@ -1608,6 +1610,7 @@ def main():
           + declaration(notch, "    private func cancelRelocation()").replace("private func", "func", 1)
           + "}\n}\n")
     write("NotchMirrors.swift", "import AppKit\nextension NotchMirrorContract {\nfinal class Service: State {\n"
+          + resting_size
           + "".join(declaration(notch, prefix).replace("    private ", "    ", 1) for prefix in [
               "    private func syncMirrors()", "    private func mirrorSurface(", "    private func mirrorSideRoom(",
               "    private func closeMirrors()", "    private func updateFullscreenDisplays()",

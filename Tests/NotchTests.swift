@@ -1216,8 +1216,15 @@ enum NotchTests {
         suite.expect(bareBody.minY == 6.5 && bareBody.maxY == 39.5 && abs(bareBody.width - 109) < 1
                      && abs(bareBody.midX - bareSize.width / 2) < 0.01,
                      "the bare capsule takes the system's island at rest, around the camera")
-        suite.expect(pill.collapsed.width >= pill.cameraWidth && pill.restingSize(showsContent: true) == pill.collapsed,
-                     "a capsule showing something keeps its content clear of the system's island")
+        var roomy = pill
+        roomy.compactSideRoom = 80
+        suite.expect(pill.restingSize(showsContent: true) == bareSize && pill.compactMusicGeometry.compactActivitySize == bareSize
+                     && roomy.restingSize(showsContent: true).width > pill.cameraWidth
+                     && roomy.compactMusicGeometry.compactActivitySize.width > pill.cameraWidth,
+                     "a pill reserves clearance only for wings it can draw, not for invisible idle or music content")
+        suite.expect(pill.activationArea(in: bareSize, hasHeader: false, compactActivity: true) == CGRect(origin: .zero, size: bareSize)
+                     && pill.compactDownloadGeometry().compactActivitySize.height > bareSize.height,
+                     "a wingless activity keeps its button within the pill and an actual footer still gets room")
         if let rest = pill.systemIslandRest, let gap = pill.floatingGap {
             let resting = NotchLayout.capsuleBody(in: CGRect(origin: .zero, size: rest), gap: gap, rest: rest)
             let showing = CGSize(width: rest.width + 40, height: rest.height)

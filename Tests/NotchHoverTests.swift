@@ -217,6 +217,12 @@ enum NotchHoverTests {
             NSEvent.mouseLocation = CGPoint(x: service.geometry.screen.minX, y: service.geometry.screen.minY)
             service.hover(false)
         }
+        let battery = fixture(physical: true)
+        battery.show(NotchNotice(event: .battery, title: "Charging", detail: "60%", symbol: "battery.100percent.bolt"))
+        DispatchQueue.main.advance(3.875)
+        suite.expect(battery.notice?.event == .battery, "a conventional battery notice still receives its full duration")
+        DispatchQueue.main.advance(0.125)
+        suite.expect(battery.notice == nil, "the native handoff's extra second does not prolong a conventional battery notice")
         for music in [false, true] {
             let service = fixture()
             service.geometry = NotchGeometry(screen: service.geometry.screen, safeAreaTop: 40,

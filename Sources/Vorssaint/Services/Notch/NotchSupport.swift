@@ -1717,6 +1717,9 @@ enum NotchEvent: String, CaseIterable {
 }
 
 enum NotchSupport {
+    /// Includes the tail of macOS's dismissal, independent of Vorssaint's battery notice.
+    static let nativeChargingDuration: TimeInterval = 5
+
     /// Whether a connected display has a camera housing, wherever the island
     /// is: it can be off, withdrawn with the lid closed or on another display.
     static var hasNotchedDisplay: Bool {
@@ -2535,7 +2538,7 @@ struct NotchGeometry: Equatable {
                           width: headerCameraGap, height: min(cameraHeight, size.height))
         }
         // A capsule has no camera to toggle from: all of it opens the island.
-        let width = compactActivity && !floats ? cameraWidth : size.width
+        let width = compactActivity && !floats ? min(cameraWidth, size.width) : size.width
         let height = hasHeader ? min(safeContentTop, size.height)
             : compactActivity && compactActivityUsesFooter ? compactActivityTopPadding : size.height
         return CGRect(x: (size.width - width) / 2, y: 0, width: width, height: height)
@@ -2546,8 +2549,9 @@ struct NotchGeometry: Equatable {
         return available >= 44 ? available : 0
     }
     var collapsed: CGSize {
-        CGSize(width: min(screen.width - 24, max(minimumSurfaceWidth, cameraWidth + restingWingWidth * 2)),
-               height: stripHeight)
+        if restingWingWidth == 0, let systemIslandRest { return systemIslandRest }
+        return CGSize(width: min(screen.width - 24, max(minimumSurfaceWidth, cameraWidth + restingWingWidth * 2)),
+                      height: stripHeight)
     }
     func restingSize(showsContent: Bool) -> CGSize {
         if showsContent { return collapsed }
@@ -2720,9 +2724,11 @@ struct NotchGeometry: Equatable {
     var compactActivityHorizontalPadding: CGFloat { compactActivityUsesFooter ? 4 : 0 }
     var compactActivityCameraGap: CGFloat { compactActivityUsesFooter ? 0 : musicCameraGap }
     var compactActivitySize: CGSize {
-        compactActivityUsesFooter
-            ? CGSize(width: cameraWidth, height: compactActivityTopPadding + compactActivityContentHeight)
-            : musicStrip
+        if compactActivityUsesFooter {
+            return CGSize(width: cameraWidth, height: compactActivityTopPadding + compactActivityContentHeight)
+        }
+        if hasPillCamera, musicWingWidth == 0, let systemIslandRest { return systemIslandRest }
+        return musicStrip
     }
     var compactActivityWingWidth: CGFloat {
         max(0, (compactActivitySize.width - compactActivityCameraGap - compactActivityHorizontalPadding * 2) / 2)

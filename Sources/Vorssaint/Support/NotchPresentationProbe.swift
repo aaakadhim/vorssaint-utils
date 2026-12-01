@@ -521,9 +521,82 @@ enum NotchPresentationProbe {
         exit(failures.isEmpty ? 0 : 1)
     }
 
+    /// Sample only our own offscreen backing view, not the desktop or
+    /// Apple's pixels. The native pill should be seen through the hit surface.
+    private static func checkPillRest(screen: NSScreen) -> [String] {
+        var failures: [String] = []
+        var geometry = NotchGeometry(screen: screen.frame, safeAreaTop: 40, cameraWidth: 59,
+                                     compactSideRoom: 80, cameraFit: NotchCameraFit(width: -10, height: 1))
+        let host = NotchWindowHost(content: AnyView(Color.clear), geometry: geometry,
+                                   size: geometry.restingSize(showsContent: false), background: surface, quickAccess: quickAccess)
+        host.panel.alphaValue = 0
+        host.panel.ignoresMouseEvents = true
+        host.panel.orderFrontRegardless()
+        defer { host.close() }
+        func maximumAlpha() -> CGFloat? {
+            guard let view = host.panel.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+            else { return nil }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            var maximum: CGFloat = 0
+            for y in 0..<bitmap.pixelsHigh {
+                for x in 0..<bitmap.pixelsWide {
+                    guard let alpha = bitmap.colorAt(x: x, y: y)?.alphaComponent else { return nil }
+                    maximum = max(maximum, alpha)
+                    if maximum == 1 { return maximum }
+                }
+            }
+            return maximum
+        }
+        func onScreen() -> Bool? {
+            CATransaction.flush()
+            guard let windows = CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(host.panel.windowNumber))
+                    as? [[String: Any]] else { return nil }
+            return windows.first?[kCGWindowIsOnscreen as String] as? Bool ?? false
+        }
+        for mic in [false, true] {
+            geometry.systemIslandShowsMicrophone = mic
+            geometry.surfaceShift = geometry.systemIslandShift
+            let rest = geometry.restingSize(showsContent: false)
+            host.present(size: rest, geometry: geometry, animated: false)
+            var activated = false
+            host.setActivationArea(CGRect(origin: .zero, size: rest), title: "Open", willPress: {}, activate: { activated = true })
+            guard let path = host.silhouetteProbePath, let alpha = maximumAlpha() else {
+                failures.append("could not read the fitted resting pill's backing"); continue
+            }
+            let box = path.boundingBoxOfPath
+            let middle = CGPoint(x: host.panel.frame.minX + box.midX, y: host.panel.frame.maxY - box.midY)
+            let outside = CGPoint(x: host.panel.frame.minX + box.minX - 1, y: middle.y)
+            if alpha <= 0 || alpha > 0.02 || abs(box.width - (mic ? 106 : 99)) > 1 {
+                failures.append("rest paints a second pill or uses the wrong interaction width: alpha=\(alpha), width=\(box.width)")
+            }
+            if !host.containsHover(middle) || !host.containsDestination(middle) || host.containsHover(outside) || host.contains(outside) {
+                failures.append("rest loses the camera or includes the window's empty shoulders")
+            }
+            if let view = host.panel.contentView {
+                let point = host.panel.convertPoint(fromScreen: middle)
+                (view.hitTest(view.superview?.convert(point, from: nil) ?? point) as? NotchActivationButton)?.performClick(nil)
+            }
+            if !activated { failures.append("the native resting pill lost its tap target") }
+            host.present(size: NotchHoverEmphasis.size(from: rest, geometry: geometry), geometry: geometry, animated: false)
+            if (maximumAlpha() ?? 0) < 0.99 { failures.append("hover did not restore the app's opaque silhouette") }
+        }
+        // With an opaque backing, join the same Space as the production
+        // panel. WindowServer, not just AppKit, must withdraw the whole thing.
+        host.panel.level = NotchPanel.systemIslandLevel
+        host.setCoversSystemIsland(true)
+        if onScreen() != true { failures.append("the test panel was not ordered into WindowServer before plug-in") }
+        host.panel.withheldForNativeCharging = true
+        host.panel.level = NotchPanel.normalLevel
+        host.setCoversSystemIsland(false)
+        host.panel.orderFrontRegardless()
+        if onScreen() != false { failures.append("a charging handoff left the panel or its backing onscreen") }
+        return failures
+    }
+
     /// Every flag `runAndExit` dispatches on, in the order it checks them.
     enum Mode: String, CaseIterable {
         case standard = "--notch-presentation-test"
+        case pillRest = "--notch-pill-rest-test"
         case mediaLayout = "--media-layout"
         case missionControl = "--mission-control"
         case previewNotice = "--preview-notice"
@@ -543,6 +616,13 @@ enum NotchPresentationProbe {
             guard let index = arguments.firstIndex(of: mode.rawValue) else { continue }
             switch mode {
             case .standard: continue
+            case .pillRest:
+                NSApplication.shared.setActivationPolicy(.prohibited)
+                guard let screen = NSScreen.main else { print("PILL REST FAILED: no display"); exit(1) }
+                let failures = checkPillRest(screen: screen)
+                failures.forEach { print($0) }
+                print("PILL REST \(failures.isEmpty ? "OK" : "FAILED")")
+                exit(failures.isEmpty ? 0 : 1)
             case .mediaLayout: NotchMediaPresentationProbe.runAndExit()
             case .missionControl: runMissionControlAndExit()
             case .previewNotice:
@@ -571,7 +651,7 @@ enum NotchPresentationProbe {
         host.panel.alphaValue = 0
         host.panel.ignoresMouseEvents = true
         host.panel.orderFrontRegardless()
-        var failures = checkHiddenReveal(screen: screen) + checkRelocation(screen: screen)
+        var failures = checkHiddenReveal(screen: screen) + checkRelocation(screen: screen) + checkPillRest(screen: screen)
         for height: CGFloat in [16, 24, 32, 64] {
             let path = NotchShape(attached: true, radius: NotchLayout.surfaceRadius(height: height))
                 .path(in: CGRect(x: 0, y: 0, width: 180, height: height)).cgPath

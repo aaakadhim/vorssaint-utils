@@ -93,8 +93,9 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
             guard let self else { return nil }
             return self.currentGeometry.screen.midX - self.panel.frame.minX - self.canvas.convert(CGPoint.zero, to: nil).x
         }
-        canvas.setFloatingGap(geometry.floatingGap)
         canvas.systemIslandRest = geometry.systemIslandRest
+        canvas.setFloatingGap(geometry.floatingGap)
+        canvas.setUsesSystemRest(size == geometry.systemIslandRest)
         canvas.layoutSubtreeIfNeeded()
         appliedFrame = panel.frame
         overlaySpace?.add(panel)
@@ -263,8 +264,12 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
                  hideWhenSettled: Bool = false, usesGlass: Bool = false, steady: Bool = false) {
         // Choosing the capsule or the notch redraws the island at once, even
         // at a size it already has.
-        canvas.setFloatingGap(geometry.floatingGap)
         canvas.systemIslandRest = geometry.systemIslandRest
+        canvas.setFloatingGap(geometry.floatingGap)
+        let systemRest = size == geometry.systemIslandRest
+        // Keep painting through a closing spring. Only the settled, empty
+        // pill gives its silhouette back to macOS; opening paints immediately.
+        if !systemRest || (!isAnimating && size == targetSize) { canvas.setUsesSystemRest(systemRest) }
         hidesWhenSettled = hideWhenSettled
         if relocationHidden { panel.holdsWave = !hideWhenSettled }
         if hideWhenSettled {
@@ -473,6 +478,7 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
         guard generation == animationGeneration else { return }
         isAnimating = false
         canvas.stopMotion()
+        canvas.setUsesSystemRest(targetSize == currentGeometry.systemIslandRest)
         canvas.setUsesGlass(targetUsesGlass)
         // Settled glass is fully open, whatever a cut-short transition planned.
         if targetUsesGlass { canvas.backdropPresentation.openFully() }
@@ -616,7 +622,9 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
         guard isPresented, !concealedForMissionControl else { return false }
         // Hover follows the destination bounds, not a transient mask edge.
         // A resize must never turn a stationary pointer into an exit.
-        if currentGeometry.contains(screenPoint, in: targetSize) { return true }
+        if targetSize == currentGeometry.systemIslandRest {
+            if canvas.hoverRect.contains(canvas.convert(panel.convertPoint(fromScreen: screenPoint), from: nil)) { return true }
+        } else if currentGeometry.contains(screenPoint, in: targetSize) { return true }
         guard let container = quickAccessContainer else { return false }
         let point = container.convert(panel.convertPoint(fromScreen: screenPoint), from: nil)
         return container.hoverRects.contains { $0.contains(point) }
@@ -1542,6 +1550,12 @@ private final class NotchCanvas: NSView {
 
     var usesGlass: Bool { backdropPresentation.usesGlass }
 
+    func setUsesSystemRest(_ native: Bool) {
+        guard backdrop.isHidden != native else { return }
+        backdrop.isHidden = native
+        updateCanvasBlack()
+    }
+
     func setUsesGlass(_ enabled: Bool) {
         guard usesGlass != enabled else { return }
         backdropPresentation.usesGlass = enabled
@@ -1554,7 +1568,10 @@ private final class NotchCanvas: NSView {
     /// frame as it began to open or settled after closing. Under glass the
     /// fill gives way as the backdrop's resting black does.
     func updateCanvasBlack() {
-        let alpha = usesGlass ? CGFloat(backdropPresentation.restingBlack) : 1
+        // At native rest macOS supplies every opaque pixel, including its
+        // privacy indicators. A faint hit surface still takes taps on copies
+        // as well as on the live window; a fully clear window can pass them through.
+        let alpha = backdrop.isHidden ? 0.01 : usesGlass ? CGFloat(backdropPresentation.restingBlack) : 1
         let color = NSColor.black.withAlphaComponent(alpha).cgColor
         guard layer?.backgroundColor != color else { return }
         CATransaction.begin()
@@ -1900,6 +1917,14 @@ private final class NotchCanvas: NSView {
         updateGeometry()
     }
 
+    var hoverRect: CGRect {
+        let rect = CGRect(x: islandX(contentSize), y: 0, width: contentSize.width, height: contentSize.height)
+        guard contentSize == systemIslandRest, let floatingGap else { return rect }
+        let body = NotchLayout.capsuleBody(in: rect, gap: floatingGap, rest: systemIslandRest)
+        // Keep the approach from the top edge, not the window's empty shoulders.
+        return CGRect(x: body.minX, y: 0, width: body.width, height: body.maxY)
+    }
+
     func updateGeometry() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -1930,7 +1955,7 @@ private final class NotchCanvas: NSView {
         if backdrop.frame != backdropFrame { backdrop.frame = backdropFrame }
         synchronizeBackdrop()
         activationButton.frame = activationRect.offsetBy(dx: islandX(contentSize), dy: 0)
-        let hoverRect = CGRect(x: islandX(contentSize), y: 0, width: contentSize.width, height: contentSize.height)
+        let hoverRect = self.hoverRect
         if hoverTrackingArea?.rect != hoverRect {
             if let hoverTrackingArea { removeTrackingArea(hoverTrackingArea) }
             let area = NSTrackingArea(rect: hoverRect, options: [.mouseEnteredAndExited, .activeAlways, .enabledDuringMouseDrag], owner: self, userInfo: nil)

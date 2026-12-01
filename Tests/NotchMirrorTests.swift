@@ -97,6 +97,8 @@ enum NotchMirrorContract {
         var compactActivity: NotchCompactActivity?
         var compactCompanion: NotchCompactActivity?
         var idleContent = NotchIdleContent.none
+        var seenAgents: Set<AgentProvider> = []
+        var microphoneInUse = false
         var mascotVisible = false
         func mascotShows(on geometry: NotchGeometry) -> Bool {
             mascotVisible && (geometry.floats || geometry.restingWingWidth > 0)
@@ -111,10 +113,11 @@ enum NotchMirrorContract {
 
         /// A built-in display with a camera housing, or an external one with a capsule.
         func baseGeometry(for screen: NSScreen) -> NotchGeometry {
-            NotchGeometry(screen: screen.frame, safeAreaTop: screen.notched ? 32 : 0,
-                          cameraWidth: screen.notchHasPillCamera ? 48 : screen.notched ? 185 : 0,
-                          menuBarHeight: screen.notched ? 32 : 24,
-                          silhouette: .capsule)
+            var geometry = NotchGeometry(screen: screen.frame, safeAreaTop: screen.notched ? 32 : 0,
+                                         cameraWidth: screen.notchHasPillCamera ? 48 : screen.notched ? 185 : 0,
+                                         menuBarHeight: screen.notched ? 32 : 24, silhouette: .capsule)
+            geometry.systemIslandShowsMicrophone = screen.notchHasPillCamera && microphoneInUse
+            return geometry
         }
         /// Each activity's capsule a fixed width wider than the bare one, so sizes are traceable.
         func capsuleStripSize(for activity: NotchCompactActivity, companion: NotchCompactActivity?,
@@ -377,9 +380,14 @@ enum NotchMirrorContract {
         NSScreen.screens.append(pill)
         let service = Service()
         service.displayID = 2
+        service.microphoneInUse = true
         service.syncMirrors()
         let camera = service.mirrors[3]!, other = service.mirrors[1]!
         suite.expect(camera.host.panel.isVisible && other.host.panel.isVisible, "both displays start with visible copies")
+        suite.expect(camera.model.size == camera.model.geometry.systemIslandRest
+                     && camera.model.geometry.surfaceShift == camera.model.geometry.systemIslandShift
+                     && camera.model.geometry.surfaceShift > 0,
+                     "the bare copy's tap area follows the native privacy indicator to the right")
         service.nativeChargingWork = DispatchWorkItem {}
         service.syncMirrors()
         suite.expect(!camera.host.panel.isVisible && !camera.model.shown && other.host.panel.isVisible,

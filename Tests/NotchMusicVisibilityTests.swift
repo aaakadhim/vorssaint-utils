@@ -70,6 +70,7 @@ enum NotchMusicVisibilityTests {
         var commandBarClosings = 0
         var commandBarSurfaceSize = CGSize(width: 616, height: 132)
         var mascotVisible = false
+        var seenAgents: Set<AgentProvider> = []
         func mascotShows(on geometry: NotchGeometry) -> Bool {
             mascotVisible && (geometry.floats || geometry.restingWingWidth > 0)
         }
@@ -157,6 +158,23 @@ enum NotchMusicVisibilityTests {
         let service = Service()
         let reader = NotchMusicService.shared
         service.modules = NotchSupport.modules(in: defaults)
+
+        let pill = Service()
+        pill.geometry = NotchGeometry(screen: CGRect(x: 0, y: 0, width: 1512, height: 993),
+                                      safeAreaTop: 40, cameraWidth: 59, compactSideRoom: 80,
+                                      cameraFit: NotchCameraFit(width: -10, height: 1))
+        let nativeRest = pill.geometry.systemIslandRest
+        defaults.set(NotchIdleContent.music.rawValue, forKey: DefaultsKey.notchIdleContent)
+        reader.playback = nil
+        suite.expect(pill.surfaceSize == nativeRest, "Music selected but no song uses the native idle pill")
+        defaults.set(true, forKey: DefaultsKey.notchAgentsEnabled)
+        defaults.set(NotchIdleContent.agents.rawValue, forKey: DefaultsKey.notchIdleContent)
+        suite.expect(pill.idleContent == .agents && pill.surfaceSize == nativeRest,
+                     "selecting an allowance with no agent readings paints no empty wings")
+        pill.seenAgents.insert(.claude)
+        suite.expect(pill.surfaceSize.width > pill.geometry.cameraWidth, "real agent readings keep both wings outside the camera")
+        defaults.set(false, forKey: DefaultsKey.notchAgentsEnabled)
+        defaults.set(NotchIdleContent.music.rawValue, forKey: DefaultsKey.notchIdleContent)
 
         let devices = Service()
         devices.modules = [.system]

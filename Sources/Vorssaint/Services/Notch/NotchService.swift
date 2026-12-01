@@ -1001,8 +1001,15 @@ final class NotchService: ObservableObject {
                                           reach: named.map { ($0.leading - $0.trailing) / 2 } ?? 0)
                 : resting
         }
-        let resting = geometry.restingSize(showsContent: idleContent != .none || mascotShows(on: geometry))
+        let resting = restingSize(on: geometry)
         return hoverEmphasized ? NotchHoverEmphasis.size(from: resting, geometry: geometry) : resting
+    }
+
+    private func restingSize(on geometry: NotchGeometry) -> CGSize {
+        let idle = idleContent
+        let emptyAgentWings = geometry.hasPillCamera && idle == .agents && AgentUsageService.shared.snapshot.seen.isEmpty
+        let showsIdle = idle != .none && !emptyAgentWings
+        return geometry.restingSize(showsContent: !geometry.floats && (showsIdle || mascotShows(on: geometry)))
     }
 
     /// How far the island's centre sits right of the camera's. Only a closed
@@ -3308,7 +3315,7 @@ final class NotchService: ObservableObject {
                     base = geometry
                 }
             }
-            guard let base else {
+            guard var base else {
                 // A full-screen Space already slides the screen, so only an app's
                 // own full screen eases its copy away.
                 let byApp = id != displayID && fullscreenDisplays.contains(id) && !fullscreenSpaceDisplays.contains(id)
@@ -3323,6 +3330,7 @@ final class NotchService: ObservableObject {
                 continue
             }
             let (strip, size) = mirrorSurface(on: base, activity: activity)
+            if size == base.systemIslandRest { base.surfaceShift = base.systemIslandShift }
             let mirror = mirrors[id] ?? makeMirror(geometry: base, size: size)
             mirrors[id] = mirror
             if mirror.model.outline != outline || mirror.model.timerOutline != (activity == .timer) {
@@ -3361,7 +3369,7 @@ final class NotchService: ObservableObject {
     /// for that display, or the island at rest there.
     private func mirrorSurface(on base: NotchGeometry, activity: NotchCompactActivity?) -> (strip: NotchGeometry, size: CGSize) {
         guard let activity else {
-            return (base, base.restingSize(showsContent: !base.floats && (idleContent != .none || mascotShows(on: base))))
+            return (base, restingSize(on: base))
         }
         let companion = compactCompanion
         if base.floats { return (base, capsuleStripSize(for: activity, companion: companion, geometry: base)) }
@@ -3907,9 +3915,11 @@ final class NotchService: ObservableObject {
             self?.reactMascot(.wakeUp)
         }
         NotchMicrophoneActivity.shared.onChange = { [weak self] active in
-            guard let self, self.running, self.geometry.hasPillCamera else { return }
-            self.geometry.systemIslandShowsMicrophone = active
-            self.refreshPresentation()
+            guard let self, self.running, !self.suspended else { return }
+            if self.geometry.hasPillCamera {
+                self.geometry.systemIslandShowsMicrophone = active
+                self.refreshPresentation()
+            } else if self.showsOnAllDisplays { self.syncMirrors() }
         }
         observe(distributed, Notification.Name("com.apple.screensaver.didstart")) { [weak self] in
             self?.updateSession { $0.screenSaverRunning = true }
@@ -4597,15 +4607,14 @@ final class NotchService: ObservableObject {
     }
 
     /// Withhold the pill's window, not the current page or activity.
-    /// IOKit reports the connection edge, not the end of the animation; give
-    /// macOS the time normally occupied by our own plug-in notice.
+    /// IOKit reports the connection edge, not the end of the native animation.
     private func yieldToNativeCharging(_ yield: Bool) {
         nativeChargingWork?.cancel()
         nativeChargingWork = nil
         if yield {
             let work = DispatchWorkItem { [weak self] in self?.yieldToNativeCharging(false) }
             nativeChargingWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + NotchEvent.battery.duration, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + NotchSupport.nativeChargingDuration, execute: work)
         }
         guard running, !suspended else { return }
         if geometry.hasPillCamera {
