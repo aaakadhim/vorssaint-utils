@@ -558,8 +558,9 @@ enum NotchPresentationProbe {
             geometry.surfaceShift = geometry.systemIslandShift
             let rest = geometry.restingSize(showsContent: false)
             host.present(size: rest, geometry: geometry, animated: false)
-            var activated = false
-            host.setActivationArea(CGRect(origin: .zero, size: rest), title: "Open", willPress: {}, activate: { activated = true })
+            host.setActivationArea(CGRect(origin: .zero, size: rest), title: "Open", willPress: {}) { [weak host, geometry] in
+                host?.present(size: geometry.expanded, geometry: geometry, animated: false)
+            }
             guard let path = host.silhouetteProbePath, let alpha = maximumAlpha() else {
                 failures.append("could not read the fitted resting pill's backing"); continue
             }
@@ -572,13 +573,25 @@ enum NotchPresentationProbe {
             if !host.containsHover(middle) || !host.containsDestination(middle) || host.containsHover(outside) || host.contains(outside) {
                 failures.append("rest loses the camera or includes the window's empty shoulders")
             }
+            let hover = NotchHoverEmphasis.size(from: rest, geometry: geometry, opensOnHover: false)
+            host.present(size: hover, geometry: geometry, animated: true)
+            if host.targetSize != rest || host.motionProbeStart != nil
+                || host.silhouetteProbePath?.boundingBoxOfPath != box || (maximumAlpha() ?? 1) > 0.02 {
+                failures.append("pointer entry in click-to-open paints an empty outer capsule")
+            }
             if let view = host.panel.contentView {
                 let point = host.panel.convertPoint(fromScreen: middle)
                 (view.hitTest(view.superview?.convert(point, from: nil) ?? point) as? NotchActivationButton)?.performClick(nil)
             }
-            if !activated { failures.append("the native resting pill lost its tap target") }
-            host.present(size: NotchHoverEmphasis.size(from: rest, geometry: geometry), geometry: geometry, animated: false)
-            if (maximumAlpha() ?? 0) < 0.99 { failures.append("hover did not restore the app's opaque silhouette") }
+            if host.visibleFrame.size != geometry.expanded || (maximumAlpha() ?? 0) < 0.99 {
+                failures.append("clicking the quiet native pill did not open the opaque page")
+            }
+        }
+        let music = geometry.compactMusicGeometry.compactActivitySize
+        let musicHover = NotchHoverEmphasis.size(from: music, geometry: geometry, opensOnHover: false)
+        host.present(size: musicHover, geometry: geometry, animated: false)
+        if host.visibleFrame.size.height <= music.height || (maximumAlpha() ?? 0) < 0.99 {
+            failures.append("click-only hover lost feedback for a music strip with visible wings")
         }
         // With an opaque backing, join the same Space as the production
         // panel. WindowServer, not just AppKit, must withdraw the whole thing.

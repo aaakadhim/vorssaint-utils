@@ -131,7 +131,7 @@ enum NotchCapsuleTests {
                 let barRect = CGRect(x: screen.minX, y: screen.maxY - geometry.menuBarHeight,
                                      width: screen.width, height: geometry.menuBarHeight)
                 let resting = geometry.restingSize(showsContent: false)
-                let hover = NotchHoverEmphasis.size(from: resting, geometry: geometry)
+                let hover = NotchHoverEmphasis.size(from: resting, geometry: geometry, opensOnHover: false)
                 for (name, size) in strips(geometry) + [("hover", hover)] {
                     let drawn = body(size, geometry)
                     suite.expect(barRect.contains(geometry.frame(for: size)) && size.height == geometry.menuBarHeight

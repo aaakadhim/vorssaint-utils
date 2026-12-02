@@ -1001,12 +1001,13 @@ final class NotchService: ObservableObject {
             let named = namedMusicWings
             if let named { resting.width += named.leading - named.trailing }
             return hoverEmphasized
-                ? NotchHoverEmphasis.size(from: resting, geometry: geometry,
+                ? NotchHoverEmphasis.size(from: resting, geometry: geometry, opensOnHover: hoverOpeningEnabled,
                                           reach: named.map { ($0.leading - $0.trailing) / 2 } ?? 0)
                 : resting
         }
         let resting = restingSize(on: geometry)
-        return hoverEmphasized ? NotchHoverEmphasis.size(from: resting, geometry: geometry) : resting
+        return hoverEmphasized
+            ? NotchHoverEmphasis.size(from: resting, geometry: geometry, opensOnHover: hoverOpeningEnabled) : resting
     }
 
     private func restingSize(on geometry: NotchGeometry) -> CGSize {
@@ -1047,7 +1048,8 @@ final class NotchService: ObservableObject {
         // At rest the charge or the allowance fits inside the bare capsule.
         let resting = compactActivity.map { capsuleStripSize(for: $0, companion: compactCompanion) }
             ?? geometry.restingSize(showsContent: false)
-        return hoverEmphasized ? NotchHoverEmphasis.size(from: resting, geometry: geometry) : resting
+        return hoverEmphasized
+            ? NotchHoverEmphasis.size(from: resting, geometry: geometry, opensOnHover: hoverOpeningEnabled) : resting
     }
 
     /// The last banner's capsule. A banner replacing it keeps at least its

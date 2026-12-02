@@ -156,7 +156,8 @@ enum NotchHoverTests {
             if expanded { return geometry.expanded }
             if peeking { return geometry.peek }
             let resting = compactActivity == nil ? geometry.restingSize(showsContent: showsIdleContent) : compactActivityGeometry.compactActivitySize
-            return hoverEmphasized ? NotchHoverEmphasis.size(from: resting, geometry: geometry) : resting
+            return hoverEmphasized
+                ? NotchHoverEmphasis.size(from: resting, geometry: geometry, opensOnHover: UserDefaults.standard.enabled) : resting
         }
         var openings = 0, closures = 0, feedbacks = 0
         var requestedModule: NotchModule?
@@ -216,6 +217,21 @@ enum NotchHoverTests {
         func leave(_ service: Service) {
             NSEvent.mouseLocation = CGPoint(x: service.geometry.screen.minX, y: service.geometry.screen.minY)
             service.hover(false)
+        }
+        for (opens, expands) in [(false, true), (true, false), (true, true)] {
+            let pill = fixture()
+            UserDefaults.standard.enabled = opens
+            UserDefaults.standard.expands = expands
+            pill.geometry = NotchGeometry(screen: pill.geometry.screen, safeAreaTop: 40, cameraWidth: 59, compactSideRoom: 80,
+                                          cameraFit: NotchCameraFit(width: -10, height: 1))
+            pill.showsIdleContent = false
+            pill.updateBounds()
+            pill.hover(true)
+            DispatchQueue.main.advance(UserDefaults.standard.delay + 0.01)
+            suite.expect(pill.inside && pill.peeking == (opens && !expands) && pill.expanded == (opens && expands)
+                         && (opens || pill.surfaceSize == pill.geometry.systemIslandRest),
+                         "the bare pill tracks entry without a click-only pulse, and still previews or expands when configured")
+            leave(pill)
         }
         let battery = fixture(physical: true)
         battery.show(NotchNotice(event: .battery, title: "Charging", detail: "60%", symbol: "battery.100percent.bolt"))

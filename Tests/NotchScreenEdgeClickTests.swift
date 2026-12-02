@@ -75,7 +75,7 @@ enum NotchScreenEdgeClickTests {
                 return geometry.floats ? capsuleNoticeSize(notice) : geometry.noticeSize(wings: notice.wings(in: geometry))
             }
             let size = peeking ? geometry.expanded : compactActivityIsVisible ? geometry.compactActivitySize : geometry.collapsed
-            return hoverEmphasized ? NotchHoverEmphasis.size(from: size, geometry: geometry) : size
+            return hoverEmphasized ? NotchHoverEmphasis.size(from: size, geometry: geometry, opensOnHover: false) : size
         }
         var screenEdgeClickMonitors: [Any] = []
         var screenEdgePress: (area: CGRect, point: CGPoint, notice: NotchNotice?)?

@@ -801,7 +801,10 @@ struct NotchHoverState {
 enum NotchHoverEmphasis {
     /// `reach` is how much further than half the width one side goes, as a
     /// strip naming its song does on its cover's side.
-    static func size(from resting: CGSize, geometry: NotchGeometry, reach: CGFloat = 0) -> CGSize {
+    static func size(from resting: CGSize, geometry: NotchGeometry, opensOnHover: Bool, reach: CGFloat = 0) -> CGSize {
+        // At native rest macOS draws the pill. Growing its transparent click
+        // target would switch the host to an opaque capsule with nothing in it.
+        if !opensOnHover, resting == geometry.systemIslandRest { return resting }
         // Keep the pulse inside the measured free menu-bar space on each side.
         let occupiedWing = max(0, (resting.width - geometry.cameraWidth) / 2) + reach
         let freeSide = max(0, (geometry.compactSideRoom ?? 0) - occupiedWing)

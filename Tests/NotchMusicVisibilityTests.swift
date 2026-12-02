@@ -167,6 +167,20 @@ enum NotchMusicVisibilityTests {
         defaults.set(NotchIdleContent.music.rawValue, forKey: DefaultsKey.notchIdleContent)
         reader.playback = nil
         suite.expect(pill.surfaceSize == nativeRest, "Music selected but no song uses the native idle pill")
+        defaults.set(false, forKey: DefaultsKey.notchOpenOnHover)
+        defaults.set(true, forKey: DefaultsKey.notchHoverExpands)
+        pill.hoverEmphasized = true
+        suite.expect(pill.surfaceSize == nativeRest, "hover in click-only mode leaves an empty fitted pill at its native size")
+        reader.playback = .init(isPlaying: true)
+        suite.expect(pill.compactActivity == .music && pill.surfaceSize.height > pill.geometry.stripHeight,
+                     "a song arriving under the same pointer can still emphasize its visible wings")
+        pill.geometry.compactSideRoom = 0
+        suite.expect(pill.compactActivity == .music && pill.surfaceSize == nativeRest,
+                     "a song with no room to draw its wings does not pulse an empty pill")
+        pill.geometry.compactSideRoom = 80
+        reader.playback = nil
+        suite.expect(pill.surfaceSize == nativeRest, "music ending under the pointer does not leave an empty emphasized capsule")
+        pill.hoverEmphasized = false
         defaults.set(true, forKey: DefaultsKey.notchAgentsEnabled)
         defaults.set(NotchIdleContent.agents.rawValue, forKey: DefaultsKey.notchIdleContent)
         suite.expect(pill.idleContent == .agents && pill.surfaceSize == nativeRest,
@@ -466,7 +480,7 @@ enum NotchMusicVisibilityTests {
         naming.hoverEmphasized = true
         suite.expect(naming.surfaceSize == NotchHoverEmphasis.size(
                         from: CGSize(width: plainStrip.width + 120, height: plainStrip.height), geometry: naming.geometry,
-                        reach: 60)
+                        opensOnHover: false, reach: 60)
                      && naming.surfaceShift == -60,
                      "the hover emphasis grows around the named strip without moving its centre")
         // Four points short of the menus on the named side, the pulse grows by those four.

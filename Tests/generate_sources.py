@@ -1547,7 +1547,7 @@ def main():
     resting_size = declaration(notch, "    private func restingSize(on").replace(
         "AgentUsageService.shared.snapshot.seen.isEmpty", "seenAgents.isEmpty")
     music_visibility = resting_size + "".join(declaration(notch, prefix).replace("    private ", "    ", 1) for prefix in [
-        "    private var hiddenUntilHover:", "    var fullscreenCompact:", "    var idleContent:", "    var hasMusicActivity:",
+        "    private var hiddenUntilHover:", "    private var hoverOpeningEnabled:", "    var fullscreenCompact:", "    var idleContent:", "    var hasMusicActivity:",
         "    private func musicStripHolds(", "    var compactActivity:",
         "    var compactActivityGeometry:", "    private func compactGeometry(", "    var compactActivities:",
         "    var compactCompanion:",
