@@ -180,7 +180,14 @@ enum NotchMusicVisibilityTests {
         pill.geometry.compactSideRoom = 80
         reader.playback = nil
         suite.expect(pill.surfaceSize == nativeRest, "music ending under the pointer does not leave an empty emphasized capsule")
-        pill.hoverEmphasized = false
+        defaults.set(true, forKey: DefaultsKey.notchOpenOnHover)
+        defaults.set(false, forKey: DefaultsKey.notchHoverExpands)
+        pill.peeking = true
+        pill.collapse()
+        suite.expect(!pill.hoverEmphasized && pill.surfaceSize == nativeRest,
+                     "closing a pill preview without another mouse move targets native rest, not the pre-open pulse")
+        defaults.set(false, forKey: DefaultsKey.notchOpenOnHover)
+        defaults.set(true, forKey: DefaultsKey.notchHoverExpands)
         defaults.set(true, forKey: DefaultsKey.notchAgentsEnabled)
         defaults.set(NotchIdleContent.agents.rawValue, forKey: DefaultsKey.notchIdleContent)
         suite.expect(pill.idleContent == .agents && pill.surfaceSize == nativeRest,

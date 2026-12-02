@@ -1568,7 +1568,11 @@ final class NotchService: ObservableObject {
         clipboardPinnedOnly = false
         hoverWork?.cancel(); hoverWork = nil
         if noticeExpanded { noticeWork?.cancel(); noticeWork = nil }
-        mutatePresentation(transitionContent: expanded || peeking || noticeExpanded ? .dismiss : .none) {
+        let closing = expanded || peeking || noticeExpanded
+        mutatePresentation(transitionContent: closing ? .dismiss : .none) {
+            // A touch needn't send a pointer exit. Land on the closed pill,
+            // not the emphasis it happened to hold before opening.
+            if closing && geometry.hasPillCamera { hoverEmphasized = false }
             if noticeExpanded { notice = nil; noticeExpanded = false }
             expanded = false
             openedByHover = false

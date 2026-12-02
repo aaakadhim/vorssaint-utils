@@ -525,12 +525,14 @@ enum NotchPresentationProbe {
         var failures: [String] = []
         let rest = geometry.restingSize(showsContent: false), page = geometry.expanded
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        var openGeometry = geometry
+        openGeometry.surfaceShift = 0
         func present(open: Bool, animated: Bool, controls: Bool = true) {
-            host.present(size: open ? page : rest, geometry: geometry, animated: animated,
+            host.present(size: open ? page : rest, geometry: open ? openGeometry : geometry, animated: animated,
                          transitionContent: open ? .reveal : .dismiss, quickAccess: open && controls ? .initial : nil,
                          usesGlass: open)
         }
-        typealias Frame = (width: CGFloat, alpha: CGFloat)
+        typealias Frame = NotchWindowHost.ProbeInk
         func frames(until done: (Frame) -> Bool) -> [Frame] {
             let deadline = CACurrentMediaTime() + 1.5
             var samples: [Frame] = []
@@ -565,33 +567,74 @@ enum NotchPresentationProbe {
                 || !opening.contains(where: { partial($0) && $0.width > native.width + 1 }) {
                 failures.append("opening painted the shell at full opacity without a handoff from native rest")
             }
-            let tail = closing.filter { $0.width > native.width + 2 && $0.width < native.width + travel * 0.1 }
-            let peak = tail.map(\.alpha).max()
-            if !closing.contains(where: partial) || (peak ?? 1) > 0.08 {
-                failures.append("the shrinking shell did not fade out before settle; peak late alpha \(String(describing: peak))")
+            // At rest macOS, not the fitted button, supplies the visible
+            // silhouette. Compare in display points against the fork's measurement.
+            let scale = (geometry.floatingGap ?? 0) / NotchLayout.systemIslandRestingTop
+            let body = NotchLayout.systemIslandRestingSize
+            let underlay = CGRect(x: -body.width * scale / 2, y: NotchLayout.systemIslandRestingTop * scale,
+                                  width: body.width * scale + 2 * geometry.systemIslandShift, height: body.height * scale)
+            let moving = closing.dropLast().filter { $0.width < opened.width - 1 }
+            let edge = moving.filter { $0.bounds.maxX - 3 > underlay.maxX + 1 }.map(\.edge).min()
+            let lip = moving.filter { $0.bounds.maxY - 2 > underlay.maxY + 1 }.map(\.lip).min()
+            if min(edge ?? 0, lip ?? 0) < 0.95 {
+                failures.append("the closing shell dissolved while outside the pill (edge \(edge ?? -1), lip \(lip ?? -1))")
             }
-            // Reopen while the backing is still partly visible. Neither the
-            // old target nor a late completion may take over the new page.
+            let pixel = 1 / max(1, host.panel.backingScaleFactor)
+            let lastPaint = closing.last { min($0.edge, $0.lip) > 0.95 }?.bounds
+            if lastPaint.map({ underlay.insetBy(dx: -pixel / 2, dy: -pixel / 2).contains($0) }) != true {
+                failures.append("giving up the last painted contour would snap to a smaller native pill: \(String(describing: lastPaint)) vs \(underlay)")
+            }
+            let hits = moving.compactMap(\.exposedHit)
+            if hits.isEmpty || hits.contains(where: { $0 <= 0 || $0 > 0.02 }) {
+                failures.append("the exposed part of the fitted pill lost its hit surface or became an opaque second shell")
+            }
+            // Compare the moving bounds with the original two-axis close.
+            // The spring progress is unchanged; only ink's landing differs.
+            var sampleCount = 0, contourError: CGFloat = 0
+            if let landing = geometry.systemIslandPaintLanding, let gap = geometry.floatingGap {
+                let reference = NotchMotion.frames(from: page, to: rest).sizes.map { fitted in
+                    let widthProgress = (page.width - fitted.width) / (page.width - rest.width)
+                    let heightProgress = (page.height - fitted.height) / (page.height - rest.height)
+                    let size = CGSize(width: fitted.width + widthProgress * (landing.width - rest.width),
+                                      height: fitted.height + heightProgress * (landing.height - rest.height))
+                    return NotchLayout.capsuleBody(in: CGRect(origin: .zero, size: size), gap: gap, rest: rest)
+                }
+                for frame in moving where frame.bounds.maxX > underlay.maxX || frame.bounds.maxY > underlay.maxY {
+                    guard let i = reference.indices.dropFirst().first(where: { reference[$0].width <= frame.width }) else { continue }
+                    let a = reference[i - 1], b = reference[i]
+                    let t = (a.width - frame.width) / (a.width - b.width)
+                    sampleCount += 1
+                    contourError = max(contourError, abs(frame.bounds.maxY - (a.maxY + t * (b.maxY - a.maxY))),
+                                       abs(frame.bounds.minY - (a.minY + t * (b.minY - a.minY))))
+                }
+            }
+            if sampleCount < 2 || contourError > pixel {
+                failures.append("could not match the moving contour to the reference spring: \(sampleCount) samples, error \(contourError)")
+            }
+            // Reverse by geometry, not by an opacity which should never
+            // change on the way down.
             present(open: true, animated: false, controls: false)
             _ = frames { $0.width >= opened.width - 1 && $0.alpha >= opened.alpha * 0.85 }
             present(open: false, animated: true)
-            let cut = frames { $0.alpha >= opened.alpha * 0.25 && $0.alpha <= opened.alpha * 0.65 }.last
-            // An unchanged preference refresh must not snap the current fade.
+            let cut = frames { $0.exposedHit != nil }.last
+            // An unchanged preference refresh must not snap the current shape.
             host.present(size: rest, geometry: geometry, animated: false)
             present(open: true, animated: true, controls: false)
             let reversed = frames { _ in host.motionProbeStart == nil }
-            if let cut, let resumed = reversed.first, partial(cut) {
-                if abs(resumed.alpha - cut.alpha) > 0.25 { failures.append("reopening jumped from \(cut) to \(resumed)") }
-            } else { failures.append("could not observe a mid-fade reversal from the visible page") }
+            if let cut, let resumed = reversed.first {
+                if cut.exposedHit == nil || cut.edge < 0.95 || resumed.alpha < 0.9 || abs(resumed.width - cut.width) > travel * 0.15 {
+                    failures.append("reopening did not continue from the painted shape: \(cut) to \(resumed)")
+                }
+            } else { failures.append("could not observe a mid-close reversal") }
             if (reversed.last?.alpha ?? 0) < opened.alpha * 0.85 {
                 failures.append("the old close hid the reopened page")
             }
-            if CommandLine.arguments.contains(Mode.pillRest.rawValue), let peak {
-                print(String(format: "Native handoff: peak late edge/lip alpha %.3f (%d moving frames)", Double(peak), tail.count))
+            if CommandLine.arguments.contains(Mode.pillRest.rawValue), let edge, let lip {
+                print(String(format: "Native close: edge/lip alpha %.3f/%.3f outside pill; max spring contour error %.3f pt (%d samples)",
+                             Double(edge), Double(lip), Double(contourError), sampleCount))
             }
         }
-        // A visible strip belongs to Vorssaint on both ends of a collapse;
-        // it must not inherit the fade reserved for a handoff to macOS.
+        // A visible strip belongs to Vorssaint: don't land it under the camera.
         present(open: true, animated: false, controls: false)
         let music = geometry.compactMusicGeometry.compactActivitySize
         host.present(size: music, geometry: geometry, animated: true, transitionContent: .dismiss)
@@ -679,6 +722,9 @@ enum NotchPresentationProbe {
             }
         }
         failures += checkPillHandoff(host, geometry: geometry)
+        let widerFit = NotchGeometry(screen: screen.frame, safeAreaTop: 40, cameraWidth: 59, compactSideRoom: 80,
+                                     cameraFit: NotchCameraFit(width: 10, height: 6))
+        failures += checkPillHandoff(host, geometry: widerFit)
         let music = geometry.compactMusicGeometry.compactActivitySize
         let musicHover = NotchHoverEmphasis.size(from: music, geometry: geometry, opensOnHover: false)
         host.present(size: musicHover, geometry: geometry, animated: false)

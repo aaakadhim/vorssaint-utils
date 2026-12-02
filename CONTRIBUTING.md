@@ -76,7 +76,8 @@ inspection alone do not demonstrate an interaction on a real Mac.
 
 For pill-camera rendering changes, run `./build/VorssaintDeveloper --notch-pill-rest-test`
 after a Developer build. Add `--glass` to exercise Liquid Glass. The probe samples
-the app's own transition frames; it does not record the desktop or Apple's pill.
+the app's moving edge and lower lip against the closing spring and checks the
+tap target through the handoff. It does not record the desktop or Apple's pill.
 
 ## Pull requests
 

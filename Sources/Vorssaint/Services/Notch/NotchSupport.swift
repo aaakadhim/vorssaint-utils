@@ -2341,6 +2341,9 @@ struct NotchGeometry: Equatable {
     /// capsule's body takes; zero everywhere else.
     private let systemIslandWidth: CGFloat
     private let systemIslandScale: CGFloat
+    /// Paint only: a closing mask can finish inside the native pill, even
+    /// when a manual fit or a privacy indicator changes the tap target.
+    let systemIslandPaintLanding: CGSize?
     /// An app records from a microphone, so the system's island shows its
     /// privacy indicator and reaches further right.
     var systemIslandShowsMicrophone = false
@@ -2443,6 +2446,15 @@ struct NotchGeometry: Equatable {
         } else {
             cameraHeight = stripHeight
         }
+        if hasPillCamera {
+            // The raw camera gap is not the width of Apple's capsule. Use
+            // it only as an interior destination, within the straight middle
+            // of the measured capsule and above the bottom of the safe area.
+            let native = NotchLayout.systemIslandRestingSize
+            let bodyWidth = min(cameraWidth, systemIslandWidth, (native.width - native.height) * islandScale)
+            let height = min(cameraHeight, safeAreaTop)
+            systemIslandPaintLanding = CGSize(width: bodyWidth + 2 * NotchLayout.shoulder(height: height), height: height)
+        } else { systemIslandPaintLanding = nil }
         self.menuBarHeight = max(cameraHeight, barHeight)
         self.compactSideRoom = compactSideRoom
     }

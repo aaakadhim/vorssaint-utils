@@ -309,11 +309,10 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
         if canvas.backdropPresentation.stripHeight != geometry.stripHeight {
             canvas.backdropPresentation.stripHeight = geometry.stripHeight
         }
-        if canAnimate && changesFrame && size != geometry.systemIslandRest && (usesGlass || canvas.usesGlass) {
+        if canAnimate && changesFrame && (usesGlass || canvas.usesGlass) {
             // Glass closing into a black strip shuts as its page leaves, so the
             // empty shell never shows the windows beneath it; opening out of one
             // lets the glass in over the last stretch, as the page fades in.
-            // Native rest has no black strip to arrive at: let the material fade away as it is.
             let start = revealing ? 0 : canvas.visibleSize?.height ?? targetSize.height
             canvas.backdropPresentation.planFade(from: start, to: size.height, endsInGlass: usesGlass)
             canvas.updateCanvasBlack()
@@ -362,6 +361,14 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
         }
 
         let drawn = revealing ? canvas.surfaceSize(of: previousPath) : canvas.visibleSize ?? canvas.surfaceSize(of: previousPath)
+        // Apple already draws what the empty pill lands on. Let the original
+        // spring carry the ink *inside* it before relinquishing the backing.
+        // The layout, window reservation and button still target `size`.
+        let landing = !revealing && size == geometry.systemIslandRest && canvas.hasAppInk
+            ? geometry.systemIslandPaintLanding : nil
+        let paintTarget = landing ?? size
+        let nativeHitOffset = landing != nil || canvas.hasNativeLandingHit
+            ? geometry.systemIslandShift - geometry.surfaceShift : nil
         // Only a width change eases steadily; anything that also grows taller
         // keeps the island's usual springs.
         let steady = steady && drawn.height == size.height
@@ -372,11 +379,11 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
         // stalled; and asked for while SwiftUI drew new content, it reached the
         // screen only with that content and began from where it had been.
         let carried = isAnimating && !revealing && !steady && !withdrawing && startOffset == 0
-            ? canvas.carriedMotion(to: size, at: CACurrentMediaTime()) : nil
+            ? canvas.carriedMotion(to: paintTarget, at: CACurrentMediaTime()) : nil
         let start = carried?.start ?? drawn
-        let motion = carried?.frames() ?? NotchMotion.frames(from: start, to: size, steady: steady, offset: startOffset)
+        let motion = carried?.frames() ?? NotchMotion.frames(from: start, to: paintTarget, steady: steady, offset: startOffset)
         let offsets = motion.keyTimes.map {
-            $0 == 1 ? 0 : NotchMotion.offset(at: motion.duration * $0, from: start, to: size, start: startOffset, steady: steady)
+            $0 == 1 ? 0 : NotchMotion.offset(at: motion.duration * $0, from: start, to: paintTarget, start: startOffset, steady: steady)
         }
         // Room for the swing past a larger target, and for everything already reserved.
         var envelope = NotchMotion.envelope(from: start, to: size)
@@ -403,9 +410,9 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
         canvas.motionStart = start
         canvas.motionStartOffset = startOffset
         defer { canvas.motionStart = nil; canvas.motionStartOffset = 0 }
-        canvas.stopMotion()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        canvas.stopMotion()
         canvas.setContentSize(size)
         setFrame(mainSize: envelope, gutter: reservedGutter, bottom: reservedBottom)
         // Updating the hosting view can synchronously report a newer content
@@ -440,8 +447,9 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
         animation.setValue(generation, forKey: "notchGeneration")
         isAnimating = true
         canvas.animate(animation, from: paths.first, motion: carried ?? NotchMotionTimeline(
-            from: start, to: size, begin: animation.beginTime > 0 ? animation.beginTime : CACurrentMediaTime(),
-            steady: steady, offset: startOffset))
+            from: start, to: paintTarget, begin: animation.beginTime > 0 ? animation.beginTime : CACurrentMediaTime(),
+            steady: steady, offset: startOffset),
+            nativeHitOffset: nativeHitOffset)
         CATransaction.commit()
         // The window already has its new frame; its layers go out at once,
         // not at the end of this turn of the run loop, so the screen never
@@ -475,9 +483,9 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
         defer { if concealed { reinstateAfterFrameChange() } }
         guard generation == animationGeneration else { return }
         isAnimating = false
-        canvas.stopMotion()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        canvas.stopMotion()
         canvas.setUsesSystemRest(targetSize == currentGeometry.systemIslandRest)
         canvas.setUsesGlass(targetUsesGlass)
         // Settled glass is fully open, whatever a cut-short transition planned.
@@ -810,10 +818,17 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
     var backdropProbeIndependent: Bool { canvas.backdropProbeIndependent }
     var backdropProbeFollowsSilhouette: Bool { canvas.backdropProbeFollowsSilhouette }
     var silhouetteProbePath: CGPath? { canvas.visiblePath }
-    /// Two pixels in the panel's presentation tree: just inside the moving
-    /// end and lower lip. This includes the floating layer behind the canvas,
-    /// never the actual desktop or Apple's island.
-    var silhouetteProbeInk: (width: CGFloat, alpha: CGFloat)? {
+    struct ProbeInk {
+        let bounds: CGRect // Relative to the top centre of the display, y down.
+        let edge, lip: CGFloat
+        let exposedHit: CGFloat?
+        var width: CGFloat { bounds.width }
+        var alpha: CGFloat { max(edge, lip) }
+    }
+
+    /// Sample the moving edge, lower lip and any uncovered tap surface in
+    /// the panel's presentation tree, never the desktop or Apple's pixels.
+    var silhouetteProbeInk: ProbeInk? {
         guard let view = panel.contentView, let painted = view.layer?.presentation(),
               let box = canvas.visiblePath?.boundingBoxOfPath, box.width > 8, box.height > 4,
               let bitmap = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
@@ -829,7 +844,22 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
             bitmap.restoreGState()
             return CGFloat(bytes.load(fromByteOffset: 3, as: UInt8.self)) / 255
         }
-        return (box.width, max(alpha(CGPoint(x: box.maxX - 3, y: box.midY)), alpha(CGPoint(x: box.midX, y: box.maxY - 2))))
+        let screenBox = panel.convertToScreen(canvas.convert(box, to: nil))
+        let bounds = CGRect(x: screenBox.minX - currentGeometry.screen.midX, y: currentGeometry.screen.maxY - screenBox.maxY,
+                            width: screenBox.width, height: screenBox.height)
+        var exposedHit: CGFloat?
+        if targetSize == currentGeometry.systemIslandRest, let gap = currentGeometry.floatingGap {
+            let body = NotchLayout.capsuleBody(in: CGRect(origin: .zero, size: targetSize), gap: gap)
+            let frame = currentGeometry.frame(for: targetSize)
+            let point = CGPoint(x: frame.minX + body.maxX - 2, y: frame.maxY - body.midY)
+            let local = canvas.convert(panel.convertPoint(fromScreen: point), from: nil)
+            if local.x > box.maxX + 1 {
+                exposedHit = containsHover(point) && containsDestination(point) && canvas.containsVisiblePoint(local)
+                    ? alpha(local) : 0
+            }
+        }
+        return ProbeInk(bounds: bounds, edge: alpha(CGPoint(x: box.maxX - 3, y: box.midY)),
+                        lip: alpha(CGPoint(x: box.midX, y: box.maxY - 2)), exposedHit: exposedHit)
     }
     var silhouetteProbeFloatingGap: CGFloat? { canvas.floatingGap }
     var outlineProbeAllRound: Bool { canvas.outlineProbeAllRound }
@@ -1209,6 +1239,7 @@ private final class NotchCanvas: NSView {
     private var hoverTrackingArea: NSTrackingArea?
     var hoverChanged: ((Bool) -> Void)?
     private let silhouette = CAShapeLayer()
+    private var nativeLandingHit: CAShapeLayer?
     private let edge = CAShapeLayer()
     private let edgeMask = CALayer()
     /// Nil hangs the island from the top edge; a capsule floats this far inside it.
@@ -1474,12 +1505,13 @@ private final class NotchCanvas: NSView {
     }
 
     func containsVisiblePoint(_ point: CGPoint) -> Bool {
-        contains(point, in: visiblePath)
+        contains(point, in: visiblePath) || contains(point, in: nativeLandingHit?.path.map(inCanvas))
     }
 
     /// The model path already describes the size a resize is heading to.
     func containsDestinationPoint(_ point: CGPoint) -> Bool {
-        contains(point, in: silhouette.path.map(inCanvas))
+        if contentSize == systemIslandRest, let hit = nativeLandingHit?.path { return contains(point, in: inCanvas(hit)) }
+        return contains(point, in: silhouette.path.map(inCanvas))
     }
 
     private func contains(_ point: CGPoint, in path: CGPath?) -> Bool {
@@ -1543,16 +1575,31 @@ private final class NotchCanvas: NSView {
         return timeline.rebased(to: began).continued(to: size, at: time)
     }
 
-    func animate(_ animation: CAAnimation, from: CGPath?, motion: NotchMotionTimeline? = nil) {
+    var hasAppInk: Bool { (backdrop.layer?.opacity ?? 0) > 0 }
+    var hasNativeLandingHit: Bool { nativeLandingHit != nil }
+
+    func animate(_ animation: CAAnimation, from: CGPath?, motion: NotchMotionTimeline, nativeHitOffset: CGFloat?) {
         motionStart = nil
         motionStartOffset = 0
         motionTimeline = motion
         if contentSize.height > 0 {
             setUsesSystemRest(contentSize == systemIslandRest, animated: systemIslandRest != nil)
         }
-        silhouette.path = silhouettePath(for: contentSize)
-        silhouetteSize = contentSize
+        // Keep the model at the last *painted* contour too. Removing the
+        // animation must not expose the larger fitted button for one opaque frame.
+        silhouetteSize = motion.target
+        silhouette.path = silhouettePath(for: silhouetteSize)
         edge.path = silhouette.path
+        if let nativeHitOffset, let rest = systemIslandRest {
+            // WindowServer hit-tests pixels. Keep the whole fitted pill at
+            // hit-test alpha while the opaque part moves farther underneath it.
+            let hit = CAShapeLayer()
+            hit.frame = silhouette.bounds
+            hit.path = silhouettePath(for: rest, offset: nativeHitOffset)
+            hit.fillColor = Self.nativeHitColor
+            silhouette.addSublayer(hit)
+            nativeLandingHit = hit
+        }
         silhouette.add(animation, forKey: Self.motionKey)
         if let from { setBackdropContour(inCanvas(from)) }
         // Only the material follows the display link; content layout and the
@@ -1567,6 +1614,8 @@ private final class NotchCanvas: NSView {
     }
     func stopMotion() {
         motionTimeline = nil
+        nativeLandingHit?.removeFromSuperlayer()
+        nativeLandingHit = nil
         silhouette.removeAnimation(forKey: Self.motionKey)
         edge.removeAnimation(forKey: Self.motionKey)
         backdropDisplayLink?.invalidate()
@@ -1577,22 +1626,23 @@ private final class NotchCanvas: NSView {
 
     func setUsesSystemRest(_ native: Bool, animated: Bool = false) {
         guard let paint = backdrop.layer else { return }
-        let target: Float = native ? 0 : 1
         let key = "notch.nativeRest"
         let inFlight = paint.animation(forKey: key) != nil
-        guard paint.opacity != target || (!animated && inFlight) else { return }
         let from = inFlight ? paint.presentation()?.opacity ?? paint.opacity : paint.opacity
+        // On a close the path does the shrinking. Even a reversed opening
+        // keeps the ink already on screen until the mask lands inside the pill.
+        let target: Float = native ? (animated ? from : 0) : 1
+        guard paint.opacity != target || (inFlight && (native || !animated)) else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         paint.opacity = target
-        if animated && from != target {
+        if animated && !native && from != target {
             let fade = CABasicAnimation(keyPath: "opacity")
             fade.fromValue = from
             fade.toValue = target
-            // Fade with the departing page, not after its spring settles.
-            // On opening, bring the backing in under the arriving content.
+            // Opening from native rest brings the backing in under the arriving content.
             fade.duration = NotchMotion.departureHidden
-            fade.timingFunction = CAMediaTimingFunction(name: native ? .easeOut : .easeInEaseOut)
+            fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             paint.add(fade, forKey: key)
         } else { paint.removeAnimation(forKey: key) }
         CATransaction.commit()
@@ -1979,7 +2029,7 @@ private final class NotchCanvas: NSView {
             silhouette.frame = maskFrame
             edge.frame = maskFrame
         }
-        silhouetteSize = motionStart ?? contentSize
+        silhouetteSize = motionStart ?? motionTimeline?.target ?? contentSize
         silhouette.path = silhouettePath(for: silhouetteSize, offset: motionStart == nil ? 0 : motionStartOffset)
         edge.path = silhouette.path
         updateContrast()
