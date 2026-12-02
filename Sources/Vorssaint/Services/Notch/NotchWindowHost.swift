@@ -266,10 +266,6 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
         // at a size it already has.
         canvas.systemIslandRest = geometry.systemIslandRest
         canvas.setFloatingGap(geometry.floatingGap)
-        let systemRest = size == geometry.systemIslandRest
-        // Keep painting through a closing spring. Only the settled, empty
-        // pill gives its silhouette back to macOS; opening paints immediately.
-        if !systemRest || (!isAnimating && size == targetSize) { canvas.setUsesSystemRest(systemRest) }
         hidesWhenSettled = hideWhenSettled
         if relocationHidden { panel.holdsWave = !hideWhenSettled }
         if hideWhenSettled {
@@ -308,14 +304,16 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
         let frame = geometry.frame(for: CGSize(width: size.width + gutter * 2, height: size.height + bottom))
         let changesFrame = revealing || relocationHidden || (hideWhenSettled && !canAnimate) || size != targetSize
             || frame != previousFrame || (!isAnimating && panel.frame != appliedFrame)
+        if !changesFrame && !isAnimating { canvas.setUsesSystemRest(size == geometry.systemIslandRest) }
         targetUsesGlass = usesGlass
         if canvas.backdropPresentation.stripHeight != geometry.stripHeight {
             canvas.backdropPresentation.stripHeight = geometry.stripHeight
         }
-        if canAnimate && changesFrame && (usesGlass || canvas.usesGlass) {
+        if canAnimate && changesFrame && size != geometry.systemIslandRest && (usesGlass || canvas.usesGlass) {
             // Glass closing into a black strip shuts as its page leaves, so the
             // empty shell never shows the windows beneath it; opening out of one
             // lets the glass in over the last stretch, as the page fades in.
+            // Native rest has no black strip to arrive at: let the material fade away as it is.
             let start = revealing ? 0 : canvas.visibleSize?.height ?? targetSize.height
             canvas.backdropPresentation.planFade(from: start, to: size.height, endsInGlass: usesGlass)
             canvas.updateCanvasBlack()
@@ -478,13 +476,13 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
         guard generation == animationGeneration else { return }
         isAnimating = false
         canvas.stopMotion()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         canvas.setUsesSystemRest(targetSize == currentGeometry.systemIslandRest)
         canvas.setUsesGlass(targetUsesGlass)
         // Settled glass is fully open, whatever a cut-short transition planned.
         if targetUsesGlass { canvas.backdropPresentation.openFully() }
         canvas.updateCanvasBlack()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
         canvas.setContentSize(targetSize)
         setFrame(mainSize: targetSize, gutter: gutter, bottom: bottom)
         guard generation == animationGeneration else { CATransaction.commit(); return }
@@ -812,6 +810,27 @@ final class NotchWindowHost: NSObject, CAAnimationDelegate {
     var backdropProbeIndependent: Bool { canvas.backdropProbeIndependent }
     var backdropProbeFollowsSilhouette: Bool { canvas.backdropProbeFollowsSilhouette }
     var silhouetteProbePath: CGPath? { canvas.visiblePath }
+    /// Two pixels in the panel's presentation tree: just inside the moving
+    /// end and lower lip. This includes the floating layer behind the canvas,
+    /// never the actual desktop or Apple's island.
+    var silhouetteProbeInk: (width: CGFloat, alpha: CGFloat)? {
+        guard let view = panel.contentView, let painted = view.layer?.presentation(),
+              let box = canvas.visiblePath?.boundingBoxOfPath, box.width > 8, box.height > 4,
+              let bitmap = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                     space: CGColorSpaceCreateDeviceRGB(),
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+              let bytes = bitmap.data else { return nil }
+        func alpha(_ point: CGPoint) -> CGFloat {
+            let p = canvas.convert(point, to: view)
+            bitmap.clear(CGRect(x: 0, y: 0, width: 1, height: 1))
+            bitmap.saveGState()
+            bitmap.translateBy(x: -floor(p.x), y: -floor(p.y))
+            painted.render(in: bitmap)
+            bitmap.restoreGState()
+            return CGFloat(bytes.load(fromByteOffset: 3, as: UInt8.self)) / 255
+        }
+        return (box.width, max(alpha(CGPoint(x: box.maxX - 3, y: box.midY)), alpha(CGPoint(x: box.midX, y: box.maxY - 2))))
+    }
     var silhouetteProbeFloatingGap: CGFloat? { canvas.floatingGap }
     var outlineProbeAllRound: Bool { canvas.outlineProbeAllRound }
     /// The size the running resize started from.
@@ -1195,9 +1214,11 @@ private final class NotchCanvas: NSView {
     /// Nil hangs the island from the top edge; a capsule floats this far inside it.
     private(set) var floatingGap: CGFloat?
     /// Around a pill camera, the surface whose capsule takes the system's
-    /// island at rest. It only moves the inset sizes take, so changing it
-    /// leaves a running resize alone.
-    var systemIslandRest: CGSize?
+    /// island at rest. Switching display types also moves the native black
+    /// backing to or from the layer that fades, without restarting a resize.
+    var systemIslandRest: CGSize? {
+        didSet { if (oldValue == nil) != (systemIslandRest == nil) { updateCanvasBlack() } }
+    }
     /// The size the silhouette's model path was drawn for.
     private var silhouetteSize = CGSize.zero
     private var outlineEnabled = false
@@ -1417,6 +1438,7 @@ private final class NotchCanvas: NSView {
     var contentTopInWindow: CGPoint { host.convert(.zero, to: nil) }
 
     private static let motionKey = "notch.resize"
+    private static let nativeHitColor = NSColor.black.withAlphaComponent(0.01).cgColor
     private static let departureKey = "notchDeparture"
     var departsContent: Bool {
         contentVisibility.animation(forKey: "notch.opacity")?.value(forKey: Self.departureKey) as? Bool == true
@@ -1525,6 +1547,9 @@ private final class NotchCanvas: NSView {
         motionStart = nil
         motionStartOffset = 0
         motionTimeline = motion
+        if contentSize.height > 0 {
+            setUsesSystemRest(contentSize == systemIslandRest, animated: systemIslandRest != nil)
+        }
         silhouette.path = silhouettePath(for: contentSize)
         silhouetteSize = contentSize
         edge.path = silhouette.path
@@ -1550,10 +1575,27 @@ private final class NotchCanvas: NSView {
 
     var usesGlass: Bool { backdropPresentation.usesGlass }
 
-    func setUsesSystemRest(_ native: Bool) {
-        guard backdrop.isHidden != native else { return }
-        backdrop.isHidden = native
-        updateCanvasBlack()
+    func setUsesSystemRest(_ native: Bool, animated: Bool = false) {
+        guard let paint = backdrop.layer else { return }
+        let target: Float = native ? 0 : 1
+        let key = "notch.nativeRest"
+        let inFlight = paint.animation(forKey: key) != nil
+        guard paint.opacity != target || (!animated && inFlight) else { return }
+        let from = inFlight ? paint.presentation()?.opacity ?? paint.opacity : paint.opacity
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        paint.opacity = target
+        if animated && from != target {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = from
+            fade.toValue = target
+            // Fade with the departing page, not after its spring settles.
+            // On opening, bring the backing in under the arriving content.
+            fade.duration = NotchMotion.departureHidden
+            fade.timingFunction = CAMediaTimingFunction(name: native ? .easeOut : .easeInEaseOut)
+            paint.add(fade, forKey: key)
+        } else { paint.removeAnimation(forKey: key) }
+        CATransaction.commit()
     }
 
     func setUsesGlass(_ enabled: Bool) {
@@ -1562,21 +1604,20 @@ private final class NotchCanvas: NSView {
         updateCanvasBlack()
     }
 
-    /// The island's black is also the canvas's own fill, not only the
-    /// SwiftUI backdrop's, which reaches the screen a frame late whenever it
-    /// changes: left to the backdrop alone, the island could vanish for a
-    /// frame as it began to open or settled after closing. Under glass the
-    /// fill gives way as the backdrop's resting black does.
+    /// A native fill covers the frame before SwiftUI has drawn its backdrop.
+    /// Under glass the fill gives way as the backdrop's resting black does.
     func updateCanvasBlack() {
-        // At native rest macOS supplies every opaque pixel, including its
-        // privacy indicators. A faint hit surface still takes taps on copies
-        // as well as on the live window; a fully clear window can pass them through.
-        let alpha = backdrop.isHidden ? 0.01 : usesGlass ? CGFloat(backdropPresentation.restingBlack) : 1
-        let color = NSColor.black.withAlphaComponent(alpha).cgColor
-        guard layer?.backgroundColor != color else { return }
+        let black = NSColor.black.withAlphaComponent(usesGlass ? CGFloat(backdropPresentation.restingBlack) : 1).cgColor
+        // On a pill the native black backing and the hosted material fade as
+        // one. The canvas keeps only the hit surface, independent of either.
+        let pill = systemIslandRest != nil
+        let canvasColor = pill ? Self.nativeHitColor : black
+        let backdropColor = pill ? black : nil
+        guard layer?.backgroundColor != canvasColor || backdrop.layer?.backgroundColor != backdropColor else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layer?.backgroundColor = color
+        layer?.backgroundColor = canvasColor
+        backdrop.layer?.backgroundColor = backdropColor
         CATransaction.commit()
     }
 

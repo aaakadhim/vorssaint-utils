@@ -74,6 +74,10 @@ verified and on which Mac and macOS version. Include display, Spaces or language
 details when relevant, and state what remains untested. Compilation and static
 inspection alone do not demonstrate an interaction on a real Mac.
 
+For pill-camera rendering changes, run `./build/VorssaintDeveloper --notch-pill-rest-test`
+after a Developer build. Add `--glass` to exercise Liquid Glass. The probe samples
+the app's own transition frames; it does not record the desktop or Apple's pill.
+
 ## Pull requests
 
 Explain the behavior before and after, the scope and validation. Use

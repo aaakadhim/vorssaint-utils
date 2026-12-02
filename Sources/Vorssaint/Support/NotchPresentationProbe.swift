@@ -521,6 +521,97 @@ enum NotchPresentationProbe {
         exit(failures.isEmpty ? 0 : 1)
     }
 
+    private static func checkPillHandoff(_ host: NotchWindowHost, geometry: NotchGeometry) -> [String] {
+        var failures: [String] = []
+        let rest = geometry.restingSize(showsContent: false), page = geometry.expanded
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        func present(open: Bool, animated: Bool, controls: Bool = true) {
+            host.present(size: open ? page : rest, geometry: geometry, animated: animated,
+                         transitionContent: open ? .reveal : .dismiss, quickAccess: open && controls ? .initial : nil,
+                         usesGlass: open)
+        }
+        typealias Frame = (width: CGFloat, alpha: CGFloat)
+        func frames(until done: (Frame) -> Bool) -> [Frame] {
+            let deadline = CACurrentMediaTime() + 1.5
+            var samples: [Frame] = []
+            repeat {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.008))
+                if let sample = host.silhouetteProbeInk {
+                    samples.append(sample)
+                    if done(sample) { break }
+                }
+            } while CACurrentMediaTime() < deadline
+            return samples
+        }
+        present(open: false, animated: false)
+        guard let native = frames(until: { $0.alpha <= 0.02 }).last, native.alpha <= 0.02 else {
+            return ["native rest never became transparent before testing the handoff"]
+        }
+        present(open: true, animated: true)
+        let opening = frames { _ in host.motionProbeStart == nil }
+        guard let opened = opening.last, host.motionProbeStart == nil, opened.width > native.width, opened.alpha > 0.2 else {
+            return ["opening never reached the visible page in the presentation layer: \(String(describing: opening.last))"]
+        }
+        present(open: false, animated: true)
+        let closing = frames { _ in host.motionProbeStart == nil }
+        if host.motionProbeStart != nil || (closing.last?.alpha ?? 1) > 0.02 {
+            failures.append("closing did not settle with the native pill visible")
+        }
+        if !reduceMotion {
+            let travel = opened.width - native.width
+            func partial(_ f: Frame) -> Bool { f.alpha > 0.04 && f.alpha < opened.alpha * 0.9 }
+            let firstStretch = opening.prefix { $0.width < native.width + travel * 0.1 }
+            if firstStretch.contains(where: { $0.alpha > 0.6 })
+                || !opening.contains(where: { partial($0) && $0.width > native.width + 1 }) {
+                failures.append("opening painted the shell at full opacity without a handoff from native rest")
+            }
+            let tail = closing.filter { $0.width > native.width + 2 && $0.width < native.width + travel * 0.1 }
+            let peak = tail.map(\.alpha).max()
+            if !closing.contains(where: partial) || (peak ?? 1) > 0.08 {
+                failures.append("the shrinking shell did not fade out before settle; peak late alpha \(String(describing: peak))")
+            }
+            // Reopen while the backing is still partly visible. Neither the
+            // old target nor a late completion may take over the new page.
+            present(open: true, animated: false, controls: false)
+            _ = frames { $0.width >= opened.width - 1 && $0.alpha >= opened.alpha * 0.85 }
+            present(open: false, animated: true)
+            let cut = frames { $0.alpha >= opened.alpha * 0.25 && $0.alpha <= opened.alpha * 0.65 }.last
+            // An unchanged preference refresh must not snap the current fade.
+            host.present(size: rest, geometry: geometry, animated: false)
+            present(open: true, animated: true, controls: false)
+            let reversed = frames { _ in host.motionProbeStart == nil }
+            if let cut, let resumed = reversed.first, partial(cut) {
+                if abs(resumed.alpha - cut.alpha) > 0.25 { failures.append("reopening jumped from \(cut) to \(resumed)") }
+            } else { failures.append("could not observe a mid-fade reversal from the visible page") }
+            if (reversed.last?.alpha ?? 0) < opened.alpha * 0.85 {
+                failures.append("the old close hid the reopened page")
+            }
+            if CommandLine.arguments.contains(Mode.pillRest.rawValue), let peak {
+                print(String(format: "Native handoff: peak late edge/lip alpha %.3f (%d moving frames)", Double(peak), tail.count))
+            }
+        }
+        // A visible strip belongs to Vorssaint on both ends of a collapse;
+        // it must not inherit the fade reserved for a handoff to macOS.
+        present(open: true, animated: false, controls: false)
+        let music = geometry.compactMusicGeometry.compactActivitySize
+        host.present(size: music, geometry: geometry, animated: true, transitionContent: .dismiss)
+        let active = frames { _ in host.motionProbeStart == nil }
+        if (active.last?.alpha ?? 0) < 0.98 || active.dropFirst().contains(where: { $0.alpha < 0.15 }) {
+            failures.append("closing onto visible music lost the app's backing")
+        }
+        // The nonanimated path also used by Reduce Motion must end an
+        // interrupted handoff at once, not revive the paint on a later frame.
+        present(open: false, animated: true)
+        present(open: true, animated: false, controls: false)
+        present(open: false, animated: false)
+        let afterFade = CACurrentMediaTime() + NotchMotion.departureHidden + 0.05
+        let snapped = frames { _ in CACurrentMediaTime() >= afterFade }
+        if host.motionProbeStart != nil || snapped.isEmpty || snapped.contains(where: { $0.alpha > 0.02 }) {
+            failures.append("snapping an interrupted transition left paint over the native pill")
+        }
+        return failures
+    }
+
     /// Sample only our own offscreen backing view, not the desktop or
     /// Apple's pixels. The native pill should be seen through the hit surface.
     private static func checkPillRest(screen: NSScreen) -> [String] {
@@ -587,6 +678,7 @@ enum NotchPresentationProbe {
                 failures.append("clicking the quiet native pill did not open the opaque page")
             }
         }
+        failures += checkPillHandoff(host, geometry: geometry)
         let music = geometry.compactMusicGeometry.compactActivitySize
         let musicHover = NotchHoverEmphasis.size(from: music, geometry: geometry, opensOnHover: false)
         host.present(size: musicHover, geometry: geometry, animated: false)
