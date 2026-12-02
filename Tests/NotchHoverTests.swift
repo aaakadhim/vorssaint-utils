@@ -54,6 +54,7 @@ enum NotchHoverTests {
         var departsContent = true
         func finishDeparture() { departsContent = false }
         var isConcealedForMissionControl = false
+        func nativePlateChanged(at point: CGPoint) -> Bool { false }
         var revealChecks = 0
         func blocksHoverReveal() -> Bool {
             revealChecks += 1

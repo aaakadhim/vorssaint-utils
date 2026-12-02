@@ -521,16 +521,20 @@ enum NotchPresentationProbe {
         exit(failures.isEmpty ? 0 : 1)
     }
 
-    private static func checkPillHandoff(_ host: NotchWindowHost, geometry: NotchGeometry) -> [String] {
+    private static func checkPillHandoff(_ host: NotchWindowHost, geometry: NotchGeometry,
+                                         cameraX: CGFloat, microphone: Bool, pointed: Bool = false,
+                                         live: NotchPillContourProbe.LiveReference? = nil) -> [String] {
         var failures: [String] = []
         let rest = geometry.restingSize(showsContent: false), page = geometry.expanded
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let pointer = pointed ? CGPoint(x: cameraX, y: geometry.screen.maxY - 24)
+                              : CGPoint(x: geometry.screen.minX + 1, y: geometry.screen.minY + 1)
         var openGeometry = geometry
         openGeometry.surfaceShift = 0
         func present(open: Bool, animated: Bool, controls: Bool = true) {
             host.present(size: open ? page : rest, geometry: open ? openGeometry : geometry, animated: animated,
                          transitionContent: open ? .reveal : .dismiss, quickAccess: open && controls ? .initial : nil,
-                         usesGlass: open)
+                         usesGlass: open, pointer: pointer)
         }
         typealias Frame = NotchWindowHost.ProbeInk
         func frames(until done: (Frame) -> Bool) -> [Frame] {
@@ -554,8 +558,14 @@ enum NotchPresentationProbe {
         guard let opened = opening.last, host.motionProbeStart == nil, opened.width > native.width, opened.alpha > 0.2 else {
             return ["opening never reached the visible page in the presentation layer: \(String(describing: opening.last))"]
         }
+        var contour = NotchPillContourProbe(screen: geometry.screen, cameraX: cameraX, microphone: microphone, pointed: pointed, live: live)
         present(open: false, animated: true)
-        let closing = frames { _ in host.motionProbeStart == nil }
+        let closing = frames {
+            if !reduceMotion, $0.alpha > 0.95, $0.width <= contour.reference.width * 1.45 {
+                contour.sample(host.panel)
+            }
+            return host.motionProbeStart == nil
+        }
         if host.motionProbeStart != nil || (closing.last?.alpha ?? 1) > 0.02 {
             failures.append("closing did not settle with the native pill visible")
         }
@@ -567,12 +577,8 @@ enum NotchPresentationProbe {
                 || !opening.contains(where: { partial($0) && $0.width > native.width + 1 }) {
                 failures.append("opening painted the shell at full opacity without a handoff from native rest")
             }
-            // At rest macOS, not the fitted button, supplies the visible
-            // silhouette. Compare in display points against the fork's measurement.
-            let scale = (geometry.floatingGap ?? 0) / NotchLayout.systemIslandRestingTop
-            let body = NotchLayout.systemIslandRestingSize
-            let underlay = CGRect(x: -body.width * scale / 2, y: NotchLayout.systemIslandRestingTop * scale,
-                                  width: body.width * scale + 2 * geometry.systemIslandShift, height: body.height * scale)
+            let underlay = contour.reference
+            failures += contour.failures
             let moving = closing.dropLast().filter { $0.width < opened.width - 1 }
             let edge = moving.filter { $0.bounds.maxX - 3 > underlay.maxX + 1 }.map(\.edge).min()
             let lip = moving.filter { $0.bounds.maxY - 2 > underlay.maxY + 1 }.map(\.lip).min()
@@ -581,35 +587,36 @@ enum NotchPresentationProbe {
             }
             let pixel = 1 / max(1, host.panel.backingScaleFactor)
             let lastPaint = closing.last { min($0.edge, $0.lip) > 0.95 }?.bounds
-            if lastPaint.map({ underlay.insetBy(dx: -pixel / 2, dy: -pixel / 2).contains($0) }) != true {
-                failures.append("giving up the last painted contour would snap to a smaller native pill: \(String(describing: lastPaint)) vs \(underlay)")
+            func edgeError(_ a: CGRect, _ b: CGRect) -> CGFloat {
+                max(abs(a.minX - b.minX), abs(a.maxX - b.maxX), abs(a.minY - b.minY), abs(a.maxY - b.maxY))
+            }
+            if lastPaint.map({ edgeError($0, underlay) <= 2 * pixel }) != true {
+                failures.append("last painted edges miss the independently registered plate: \(String(describing: lastPaint)) vs \(underlay)")
+            }
+            if moving.contains(where: {
+                $0.bounds.minX > underlay.minX + 1 || $0.bounds.maxX < underlay.maxX - 1
+                    || $0.bounds.minY > underlay.minY + 1 || $0.bounds.maxY < underlay.maxY - 1
+            }) {
+                failures.append("the moving shell crossed a native plate edge before handoff")
             }
             let hits = moving.compactMap(\.exposedHit)
             if hits.isEmpty || hits.contains(where: { $0 <= 0 || $0 > 0.02 }) {
                 failures.append("the exposed part of the fitted pill lost its hit surface or became an opaque second shell")
             }
-            // Compare the moving bounds with the original two-axis close.
-            // The spring progress is unchanged; only ink's landing differs.
-            var sampleCount = 0, contourError: CGFloat = 0
-            if let landing = geometry.systemIslandPaintLanding, let gap = geometry.floatingGap {
-                let reference = NotchMotion.frames(from: page, to: rest).sizes.map { fitted in
-                    let widthProgress = (page.width - fitted.width) / (page.width - rest.width)
-                    let heightProgress = (page.height - fitted.height) / (page.height - rest.height)
-                    let size = CGSize(width: fitted.width + widthProgress * (landing.width - rest.width),
-                                      height: fitted.height + heightProgress * (landing.height - rest.height))
-                    return NotchLayout.capsuleBody(in: CGRect(origin: .zero, size: size), gap: gap, rest: rest)
+            // Both upstream references use these two springs. Compare their
+            // trajectory from the open frame to the *observed* body, not
+            // the app's calculated destination or the larger touch surface.
+            let spring = NotchMotion.frames(from: opened.bounds.size, to: underlay.size).sizes
+            for f in moving where f.width > underlay.width + 2 {
+                guard let i = spring.indices.dropFirst().first(where: { spring[$0].width <= f.width }) else { continue }
+                let a = spring[i - 1], b = spring[i]
+                let height = a.height + (a.width - f.width) / (a.width - b.width) * (b.height - a.height)
+                let progress = (opened.bounds.height - height) / (opened.bounds.height - underlay.height)
+                let top = opened.bounds.minY + progress * (underlay.minY - opened.bounds.minY)
+                if max(abs(f.bounds.minY - top), abs(f.bounds.maxY - (top + height))) > 1 {
+                    failures.append("painted upper/lower edges left the reference close at width \(f.width)")
+                    break
                 }
-                for frame in moving where frame.bounds.maxX > underlay.maxX || frame.bounds.maxY > underlay.maxY {
-                    guard let i = reference.indices.dropFirst().first(where: { reference[$0].width <= frame.width }) else { continue }
-                    let a = reference[i - 1], b = reference[i]
-                    let t = (a.width - frame.width) / (a.width - b.width)
-                    sampleCount += 1
-                    contourError = max(contourError, abs(frame.bounds.maxY - (a.maxY + t * (b.maxY - a.maxY))),
-                                       abs(frame.bounds.minY - (a.minY + t * (b.minY - a.minY))))
-                }
-            }
-            if sampleCount < 2 || contourError > pixel {
-                failures.append("could not match the moving contour to the reference spring: \(sampleCount) samples, error \(contourError)")
             }
             // Reverse by geometry, not by an opacity which should never
             // change on the way down.
@@ -618,7 +625,7 @@ enum NotchPresentationProbe {
             present(open: false, animated: true)
             let cut = frames { $0.exposedHit != nil }.last
             // An unchanged preference refresh must not snap the current shape.
-            host.present(size: rest, geometry: geometry, animated: false)
+            host.present(size: rest, geometry: geometry, animated: false, pointer: pointer)
             present(open: true, animated: true, controls: false)
             let reversed = frames { _ in host.motionProbeStart == nil }
             if let cut, let resumed = reversed.first {
@@ -629,9 +636,22 @@ enum NotchPresentationProbe {
             if (reversed.last?.alpha ?? 0) < opened.alpha * 0.85 {
                 failures.append("the old close hid the reopened page")
             }
+            if !pointed && !microphone {
+                present(open: false, animated: true, controls: false)
+                _ = frames { $0.width < native.width + travel * 0.4 }
+                let entered = CGPoint(x: cameraX, y: geometry.screen.maxY - 24)
+                if !host.nativePlateChanged(at: entered) { failures.append("a real pointer entry did not retarget a closing plate") }
+                host.present(size: rest, geometry: geometry, animated: true, pointer: entered)
+                let retargeted = frames { _ in host.motionProbeStart == nil }
+                let actual = retargeted.last { min($0.edge, $0.lip) > 0.95 }
+                let expected = NotchPillContourProbe(screen: geometry.screen, cameraX: cameraX,
+                                                     microphone: false, pointed: true).reference
+                if actual.map({ edgeError($0.bounds, expected) <= 1 }) != true {
+                    failures.append("the retargeted close missed the independently measured pointer-on contour")
+                }
+            }
             if CommandLine.arguments.contains(Mode.pillRest.rawValue), let edge, let lip {
-                print(String(format: "Native close: edge/lip alpha %.3f/%.3f outside pill; max spring contour error %.3f pt (%d samples)",
-                             Double(edge), Double(lip), Double(contourError), sampleCount))
+                print(String(format: "Native close: moving edge/lip alpha %.3f/%.3f", Double(edge), Double(lip)), contour.report)
             }
         }
         // A visible strip belongs to Vorssaint: don't land it under the camera.
@@ -721,10 +741,36 @@ enum NotchPresentationProbe {
                 failures.append("clicking the quiet native pill did not open the opaque page")
             }
         }
-        failures += checkPillHandoff(host, geometry: geometry)
-        let widerFit = NotchGeometry(screen: screen.frame, safeAreaTop: 40, cameraWidth: 59, compactSideRoom: 80,
-                                     cameraFit: NotchCameraFit(width: 10, height: 6))
-        failures += checkPillHandoff(host, geometry: widerFit)
+        geometry.systemIslandShowsMicrophone = false
+        geometry.surfaceShift = 0
+        failures += checkPillHandoff(host, geometry: geometry, cameraX: screen.frame.midX, microphone: false)
+        failures += checkPillHandoff(host, geometry: geometry, cameraX: screen.frame.midX, microphone: false, pointed: true)
+        geometry.systemIslandShowsMicrophone = true
+        geometry.surfaceShift = geometry.systemIslandShift
+        failures += checkPillHandoff(host, geometry: geometry, cameraX: screen.frame.midX, microphone: true)
+        let movedCamera = screen.frame.midX + 13.5
+        var widerFit = NotchGeometry(screen: screen.frame, safeAreaTop: 40, cameraWidth: 59, cameraMidX: movedCamera,
+                                     compactSideRoom: 80, cameraFit: NotchCameraFit(width: 10, height: 6))
+        widerFit.surfaceShift = widerFit.systemIslandShift
+        failures += checkPillHandoff(host, geometry: widerFit, cameraX: movedCamera, microphone: false)
+        if CommandLine.arguments.contains("--compare-native-hit") {
+            guard let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea,
+                  abs(screen.safeAreaInsets.top - 40) < 0.5, abs(right.minX - left.maxX - 59) < 1,
+                  let live = NotchPillContourProbe.LiveReference(screen: screen) else {
+                return failures + ["Native comparison unavailable: needs the reference display and an already accessible MenuBarAgent contour"]
+            }
+            let cameraX = (right.minX + left.maxX) / 2
+            NotchMicrophoneActivity.shared.start()
+            let microphone = NotchMicrophoneActivity.shared.isActive
+            NotchMicrophoneActivity.shared.stop()
+            var actual = NotchGeometry(screen: screen.frame, safeAreaTop: screen.safeAreaInsets.top,
+                                       cameraWidth: right.minX - left.maxX, cameraMidX: cameraX,
+                                       compactSideRoom: 80, cameraFit: NotchCameraFit(width: -10, height: 1))
+            actual.systemIslandShowsMicrophone = microphone
+            actual.surfaceShift = actual.systemIslandShift
+            failures += checkPillHandoff(host, geometry: actual, cameraX: cameraX,
+                                         microphone: microphone, pointed: live.pointed, live: live)
+        }
         let music = geometry.compactMusicGeometry.compactActivitySize
         let musicHover = NotchHoverEmphasis.size(from: music, geometry: geometry, opensOnHover: false)
         host.present(size: musicHover, geometry: geometry, animated: false)

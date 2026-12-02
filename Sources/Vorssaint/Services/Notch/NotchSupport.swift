@@ -421,11 +421,8 @@ enum NotchLayout {
             && cameraWidth < safeAreaTop * pillCameraMaximumAspect
     }
 
-    /// The system's island at rest, which the closed capsule takes exactly:
-    /// the system still draws the camera's housing over every window at
-    /// that size, so a capsule of the same size and place leaves no second
-    /// outline. Measured beside a housing 40 points tall, 1512 by 993 points,
-    /// and scaled with the housing at other resolutions.
+    /// Reference for Vorssaint's fitted resting surface and content layout.
+    /// This is not the size or vertical position of the visible native plate.
     static let systemIslandReferenceHousing: CGFloat = 40
     static let systemIslandRestingSize = CGSize(width: 109, height: 33)
     static let systemIslandRestingTop: CGFloat = 6.5
@@ -443,13 +440,9 @@ enum NotchLayout {
     /// before it keeps the menu bar's usual margins.
     static let systemIslandCoverRamp: CGFloat = 10
 
-    /// The capsule's inset from the top and the bottom of its surface. A pill
-    /// camera's capsule at the size of the system's island at rest, `rest`,
-    /// takes its place exactly, `gap` from the top. Wider or taller, as soon
-    /// as it shows anything or opens, it reaches the usual margins within a
-    /// few points, since the system's island and the housing drawn over it
-    /// grow too, and stays just clear of the top edge, as a capsule does on
-    /// other displays. Sizes in between blend, so a resize never jumps.
+    /// The regular layout mask blends from the fitted hit surface at `rest`
+    /// to the open strip's margins. The native plate handoff supplies its
+    /// painted body directly; these padding values are not plate coordinates.
     static func capsuleInset(gap: CGFloat, rest: CGSize?, size: CGSize) -> CGFloat {
         let gap = max(0, gap)
         guard let rest, gap > capsuleMargin else { return gap }
@@ -488,7 +481,10 @@ enum NotchLayout {
     /// so any two frames of a resize blend, and circular corners make a
     /// strip's ends true half circles that its content can be measured from.
     static func capsulePath(in rect: CGRect, gap: CGFloat, rest: CGSize? = nil) -> CGPath {
-        let body = capsuleBody(in: rect, gap: gap, rest: rest)
+        capsulePath(body: capsuleBody(in: rect, gap: gap, rest: rest))
+    }
+
+    static func capsulePath(body: CGRect) -> CGPath {
         let corner = min(capsuleRadius(height: body.height), body.width / 2)
         let handle = corner * (1 - 0.55228475)
         let (left, right, top, bottom) = (body.minX, body.maxX, body.minY, body.maxY)
@@ -2324,6 +2320,38 @@ struct NotchNoticeWings: Equatable {
     var widest: CGFloat { max(leading, trailing) }
 }
 
+/// Paint destinations in AppKit screen coordinates. On the 59-by-40-point
+/// PROLED housing, the native hit rows and two optically registered closes
+/// agree on the resting stadium. The exclusion supplies its horizontal
+/// anchor and scale; neither the exclusion nor the fitted button is its outline.
+struct NotchNativePillPlate: Equatable {
+    let resting: CGRect
+    private let pointed: CGRect?
+
+    init(screenTop: CGFloat, cameraMidX: CGFloat, cameraWidth: CGFloat, safeAreaTop: CGFloat) {
+        let sx = cameraWidth / 59, sy = safeAreaTop / 40
+        func frame(width: CGFloat, top: CGFloat, height: CGFloat) -> CGRect {
+            CGRect(x: cameraMidX - width * sx / 2, y: screenTop - (top + height) * sy,
+                   width: width * sx, height: height * sy)
+        }
+        resting = frame(width: 58.5, top: 9, height: 30.5)
+        // The pointer-on plate was measured separately on this housing. Do
+        // not apply that enlargement to every camera that qualifies as a pill.
+        pointed = abs(cameraWidth - 59 * sy) <= 1 ? frame(width: 65.5, top: 7.25, height: 35.5) : nil
+    }
+
+    func frame(pointer: CGPoint, indicator: CGFloat) -> CGRect {
+        var plate = resting
+        plate.size.width += indicator // the left edge stays put
+        let radius = plate.height / 2
+        if var pointed, CGPath(roundedRect: plate, cornerWidth: radius, cornerHeight: radius, transform: nil).contains(pointer) {
+            pointed.size.width += indicator
+            return pointed
+        }
+        return plate
+    }
+}
+
 struct NotchGeometry: Equatable {
     let screen: CGRect
     /// How far the island's centre sits right of the camera's: a closed
@@ -2337,13 +2365,10 @@ struct NotchGeometry: Equatable {
     /// The camera sits in a pill below the top edge, inside the system's
     /// own island, rather than in a notch hanging from it.
     let hasPillCamera: Bool
-    /// The system's island at rest around a pill camera, which the closed
-    /// capsule's body takes; zero everywhere else.
+    /// The fitted interaction surface around the camera, not its painted plate.
     private let systemIslandWidth: CGFloat
     private let systemIslandScale: CGFloat
-    /// Paint only: a closing mask can finish inside the native pill, even
-    /// when a manual fit or a privacy indicator changes the tap target.
-    let systemIslandPaintLanding: CGSize?
+    private let nativePillPlate: NotchNativePillPlate?
     /// An app records from a microphone, so the system's island shows its
     /// privacy indicator and reaches further right.
     var systemIslandShowsMicrophone = false
@@ -2382,7 +2407,7 @@ struct NotchGeometry: Equatable {
     /// Narrower wings than this are dropped rather than drawn cramped.
     private var minimumWing: CGFloat = 44
 
-    init(screen: CGRect, safeAreaTop: CGFloat, cameraWidth: CGFloat, layout: NotchSize = .compact,
+    init(screen: CGRect, safeAreaTop: CGFloat, cameraWidth: CGFloat, cameraMidX: CGFloat? = nil, layout: NotchSize = .compact,
          menuBarHeight: CGFloat = 24, compactSideRoom: CGFloat? = nil,
          customWidth: Double = NotchSize.defaultWidth, customHeight: Double = NotchSize.defaultHeight,
          cameraFit: NotchCameraFit = .zero, silhouette: NotchSilhouette = .notch, capsuleFit: NotchCapsuleFit = .zero,
@@ -2394,11 +2419,13 @@ struct NotchGeometry: Equatable {
         let barHeight = menuBarHeight.isFinite ? min(64, max(16, menuBarHeight)) : 24
         isNotched = safeAreaTop.isFinite && safeAreaTop > 0 && cameraWidth.isFinite && cameraWidth > 0
         hasPillCamera = NotchLayout.hasPillCamera(safeAreaTop: safeAreaTop, cameraWidth: cameraWidth)
+        nativePillPlate = hasPillCamera
+            ? NotchNativePillPlate(screenTop: screen.maxY, cameraMidX: cameraMidX ?? screen.midX,
+                                   cameraWidth: cameraWidth, safeAreaTop: safeAreaTop) : nil
         // Only a physical camera has an outline to match; a simulated one follows the bar.
         let fit = isNotched ? cameraFit : .zero
-        // Around a pill camera the capsule takes the system's island at rest,
-        // which follows the camera's housing at every resolution, and the
-        // camera fit's width.
+        // Keep the original resting hit surface and its manual fit.
+        // Neither determines the independently registered painted plate.
         let islandScale = hasPillCamera ? safeAreaTop / NotchLayout.systemIslandReferenceHousing : 0
         systemIslandScale = islandScale
         systemIslandWidth = max(0, NotchLayout.systemIslandRestingSize.width * islandScale + fit.width)
@@ -2437,8 +2464,7 @@ struct NotchGeometry: Equatable {
         if isNotched {
             // The menu bar can extend slightly below the camera's safe area.
             // Optionally cover its full height before applying a manual fit.
-            // A pill's strip keeps the system's island centred, as far from
-            // its bottom as from the top of the display.
+            // The fitted pill strip keeps equal layout margins above and below.
             let baseHeight = hasPillCamera
                 ? (NotchLayout.systemIslandRestingTop * 2 + NotchLayout.systemIslandRestingSize.height) * islandScale
                 : hideMenuBarGap ? max(safeAreaTop, barHeight) : safeAreaTop
@@ -2446,15 +2472,6 @@ struct NotchGeometry: Equatable {
         } else {
             cameraHeight = stripHeight
         }
-        if hasPillCamera {
-            // The raw camera gap is not the width of Apple's capsule. Use
-            // it only as an interior destination, within the straight middle
-            // of the measured capsule and above the bottom of the safe area.
-            let native = NotchLayout.systemIslandRestingSize
-            let bodyWidth = min(cameraWidth, systemIslandWidth, (native.width - native.height) * islandScale)
-            let height = min(cameraHeight, safeAreaTop)
-            systemIslandPaintLanding = CGSize(width: bodyWidth + 2 * NotchLayout.shoulder(height: height), height: height)
-        } else { systemIslandPaintLanding = nil }
         self.menuBarHeight = max(cameraHeight, barHeight)
         self.compactSideRoom = compactSideRoom
     }
@@ -2464,9 +2481,8 @@ struct NotchGeometry: Equatable {
     /// the hanging island's layouts, which leave the camera clear.
     var floats: Bool { floatingGap != nil && !isNotched }
 
-    /// Closed around a pill camera, the island is never narrower than the
-    /// system's island at rest: its capsule body takes it exactly, on whole
-    /// points like the window around it.
+    /// Minimum layout and hit width around a pill camera, including the
+    /// invisible shoulders, manual fit and indicator allowance.
     var minimumSurfaceWidth: CGFloat {
         guard systemIslandWidth > 0 else { return 0 }
         return (systemIslandWidth + systemIslandIndicatorWidth + NotchLayout.shoulder(height: stripHeight) * 2)
@@ -2477,12 +2493,17 @@ struct NotchGeometry: Equatable {
         systemIslandShowsMicrophone ? NotchLayout.systemIslandMicrophoneIndicator * systemIslandScale : 0
     }
 
-    /// The bare island sits where the system's does: right of the camera by
-    /// half the privacy indicator the system's grows on that side.
-    var systemIslandShift: CGFloat { systemIslandIndicatorWidth / 2 }
+    /// Centre the fitted surface over the physical camera. Only the right
+    /// side extends for the privacy indicator.
+    var systemIslandShift: CGFloat {
+        (nativePillPlate?.resting.midX ?? screen.midX) - screen.midX + systemIslandIndicatorWidth / 2
+    }
 
-    /// The surface whose capsule takes the system's island at rest exactly;
-    /// nil without a pill camera.
+    func nativePillPaintFrame(pointer: CGPoint) -> CGRect? {
+        nativePillPlate?.frame(pointer: pointer, indicator: systemIslandIndicatorWidth)
+    }
+
+    /// The fitted resting hit surface; nil without a pill camera.
     var systemIslandRest: CGSize? {
         systemIslandWidth > 0 ? CGSize(width: minimumSurfaceWidth, height: stripHeight) : nil
     }

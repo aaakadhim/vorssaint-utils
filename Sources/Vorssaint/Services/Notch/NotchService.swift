@@ -1658,7 +1658,8 @@ final class NotchService: ObservableObject {
         let emphasize = inside && !hiddenInFullscreen && !hiddenUntilHover && !expanded && !peeking && !dragPlaceholder
             && notice == nil && captureControls == nil && !opensOnHover
             && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if hoverEmphasized != emphasize || showedPicker != showsCompactActivityPicker || unnamesMusic {
+        if hoverEmphasized != emphasize || showedPicker != showsCompactActivityPicker || unnamesMusic
+            || windowHost?.nativePlateChanged(at: point) == true {
             hoverEmphasized = emphasize
             // A song held on the island goes as the pointer leaves.
             if unnamesMusic { syncMenuSpaceMonitoring() }
@@ -3758,8 +3759,9 @@ final class NotchService: ObservableObject {
 
     /// The island's geometry on a display, before its menus are measured.
     private func baseGeometry(for screen: NSScreen) -> NotchGeometry {
+        let exclusion = screen.notchCameraExclusion
         var geometry = NotchGeometry(screen: screen.frame, safeAreaTop: screen.safeAreaInsets.top,
-                             cameraWidth: screen.notchCameraWidth,
+                             cameraWidth: exclusion?.width ?? 0, cameraMidX: exclusion?.midX,
                              layout: NotchSize(rawValue: UserDefaults.standard.string(forKey: DefaultsKey.notchSize) ?? "") ?? .spacious,
                              menuBarHeight: menuBarMeasurements.height(
                                 displayID: screen.notchDisplayID, frame: screen.frame,
@@ -5474,12 +5476,12 @@ extension NotchService {
 
 extension NSScreen {
     var notchHasPillCamera: Bool {
-        NotchLayout.hasPillCamera(safeAreaTop: safeAreaInsets.top, cameraWidth: notchCameraWidth)
+        NotchLayout.hasPillCamera(safeAreaTop: safeAreaInsets.top, cameraWidth: notchCameraExclusion?.width ?? 0)
     }
 
-    fileprivate var notchCameraWidth: CGFloat {
-        guard let left = auxiliaryTopLeftArea, let right = auxiliaryTopRightArea else { return 0 }
-        return max(0, right.minX - left.maxX)
+    fileprivate var notchCameraExclusion: CGRect? {
+        guard let left = auxiliaryTopLeftArea, let right = auxiliaryTopRightArea, right.minX > left.maxX else { return nil }
+        return CGRect(x: left.maxX, y: frame.maxY - safeAreaInsets.top, width: right.minX - left.maxX, height: safeAreaInsets.top)
     }
 
     var notchDisplayID: CGDirectDisplayID {

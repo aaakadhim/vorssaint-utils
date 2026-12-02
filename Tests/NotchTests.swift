@@ -1198,10 +1198,8 @@ enum NotchTests {
 
     /// A camera in a pill below the top edge keeps the hanging island's
     /// layouts but is drawn as a capsule where macOS draws its own island.
-    /// The system still draws the camera's housing over every window at the
-    /// size of its island at rest, measured on a 1512 by 993 point display:
-    /// 109 by 33 points, 6.5 below the top edge. The closed capsule takes
-    /// exactly that place, so the housing reads as its edge.
+    /// The original 109-by-33 fitted button remains tappable. The smaller
+    /// measured plate that the app's paint meets is a separate contract.
     private static func pillCameraContracts(_ suite: TestSuite) {
         let screen = CGRect(x: 0, y: 0, width: 1512, height: 993)
         let pill = NotchGeometry(screen: screen, safeAreaTop: 40, cameraWidth: 59, layout: .spacious, menuBarHeight: 45)
@@ -1212,10 +1210,30 @@ enum NotchTests {
         suite.expect(pill.cameraWidth / 2 > 63.5 && pill.cameraHeight == 46,
                      "content keeps clear of the system's island, in a strip centred on it")
         let bareSize = pill.restingSize(showsContent: false)
+        // The camera is deliberately off centre on a translated display.
+        // Registered endpoints are display points measured from its real top.
+        let auxiliaryDisplay = CGRect(x: -1600, y: -90, width: 1512, height: 993)
+        let cameraX = auxiliaryDisplay.midX + 13.5
+        let away = CGPoint(x: auxiliaryDisplay.minX, y: auxiliaryDisplay.minY)
+        let over = CGPoint(x: cameraX, y: auxiliaryDisplay.maxY - 24)
+        for fit in [NotchCameraFit(width: -10, height: 1), NotchCameraFit(width: 10, height: 6)] {
+            var g = NotchGeometry(screen: auxiliaryDisplay, safeAreaTop: 40, cameraWidth: 59, cameraMidX: cameraX, cameraFit: fit)
+            for mic in [false, true] {
+                g.systemIslandShowsMicrophone = mic
+                for (pointer, width, top, bottom): (CGPoint, CGFloat, CGFloat, CGFloat) in
+                    [(away, 58, 8.9, 39.5), (over, 65.5, 7.2, 42.75)] {
+                    let frame = g.nativePillPaintFrame(pointer: pointer) ?? .null
+                    let error = max(abs(frame.minX - (cameraX - width / 2)), abs(frame.maxX - (cameraX + width / 2 + (mic ? 7 : 0))),
+                                    abs(auxiliaryDisplay.maxY - frame.maxY - top), abs(auxiliaryDisplay.maxY - frame.minY - bottom))
+                    suite.expect(error <= 0.6 && g.systemIslandRest != frame.size,
+                                 "paint lands on the measured four edges regardless of screen origin, touch fit or right-hand indicator")
+                }
+            }
+        }
         let bareBody = NotchLayout.capsuleBody(in: CGRect(origin: .zero, size: bareSize), gap: pill.floatingGap ?? 0)
         suite.expect(bareBody.minY == 6.5 && bareBody.maxY == 39.5 && abs(bareBody.width - 109) < 1
                      && abs(bareBody.midX - bareSize.width / 2) < 0.01,
-                     "the bare capsule takes the system's island at rest, around the camera")
+                     "the transparent resting button keeps its original fitted extent around the camera")
         var roomy = pill
         roomy.compactSideRoom = 80
         suite.expect(pill.restingSize(showsContent: true) == bareSize && pill.compactMusicGeometry.compactActivitySize == bareSize
@@ -1268,7 +1286,7 @@ enum NotchTests {
         if let rest = recording.systemIslandRest, let gap = recording.floatingGap {
             let resting = NotchLayout.capsuleBody(in: CGRect(origin: .zero, size: rest), gap: gap, rest: rest)
             suite.expect(rest.width == recording.minimumSurfaceWidth && resting.minY == 6.5 && resting.maxY == 39.5,
-                         "while recording, the capsule at the system island's width still takes its place exactly")
+                         "the fitted button keeps its vertical margins while recording")
         } else {
             suite.expect(false, "a recording pill camera has a resting capsule to take")
         }

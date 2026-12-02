@@ -76,8 +76,12 @@ inspection alone do not demonstrate an interaction on a real Mac.
 
 For pill-camera rendering changes, run `./build/VorssaintDeveloper --notch-pill-rest-test`
 after a Developer build. Add `--glass` to exercise Liquid Glass. The probe samples
-the app's moving edge and lower lip against the closing spring and checks the
-tap target through the handoff. It does not record the desktop or Apple's pill.
+the app's own rendered pixels in WindowServer screen coordinates, checking
+all four edges, endcap profiles and the approaching composite against the
+registered PROLED reference. On the 1512×993 reference display, add
+`--compare-native-hit` to compare with the current MenuBarAgent hit boundary
+if Accessibility is already granted. Neither check captures the desktop or
+requests a permission.
 
 ## Pull requests
 
